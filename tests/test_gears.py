@@ -48,21 +48,20 @@ def test_spur_gear_solid_bore_hub_keyway_and_meshing_pair():
 
 
 def test_disconnected_edges_hint_and_no_builtin_shell(tmp_path):
-    """The classic hand-rolled-profile failure gets a hint pointing at the helpers; the agent options expose no
-    built-in Bash/Edit tools (only the web pair when enabled)."""
+    """The classic hand-rolled-profile failure gets a hint pointing at the helpers; the agent exposes no
+    built-in shell/file-edit tools and connects no unconfigured external MCP servers."""
     import asyncio
     from agent import CadAgent
     from tests.test_agent_ops import Recorder
     ws = tmp_path / "ws"
     for sub in ("exports", "history", "designs", "imports", "images", "drawings"):
         (ws / sub).mkdir(parents=True)
-    a = CadAgent(ws, Recorder().emit, None); a.quality = "draft"; a._make_server()
+    a = CadAgent(ws, Recorder().emit, None); a.quality = "draft"; reg = a._make_server()
     r = asyncio.run(a.tool_handlers["build_model"]({"code": "e = [Line((0, 0), (10, 0)), Line((10, 0.5), (0, 10))]\nresult = Face(Wire(e))"}))
     assert r["is_error"] and "disconnected" in r["content"][0]["text"].lower() and "spur_gear" in r["content"][0]["text"]
-    import inspect, agent as agent_mod
-    src = inspect.getsource(agent_mod.CadAgent.start)
-    assert "tools=builtin" in src and 'builtin: list[str] = []' in src
-    assert "strict_mcp_config=True" in src          # the user's claude.ai connectors never join the CAD session
+    names = {t.name.lower() for t in reg.all_tools()}
+    assert names.isdisjoint({"bash", "shell", "edit", "write", "read", "notebookedit"})
+    assert a._external_mcp_configs() == {}          # only user-configured MCP servers join the CAD session
 
 
 def test_helpers_are_safe_inside_builders():

@@ -1,88 +1,117 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>AgenticCAD · set up Claude Code</title>
+<html lang="en"><head><meta charset="utf-8"><title>AgenticCAD · AI Provider Setup</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   :root{--bg:#14171c;--panel:#1c2027;--panel2:#232830;--line:#2e343d;--text:#e6e9ee;--muted:#8b94a1;--accent:#ff8c42;--accent2:#4ea1ff;--ok:#4cd37a;--err:#ff5c5c}
   *{box-sizing:border-box} html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
   .wrap{max-width:720px;margin:0 auto;padding:48px 28px}
-  h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px} h2{font-size:15px;margin:26px 0 8px;color:var(--muted);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
-  p{margin:0 0 12px;color:#cfd6df} code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
-  pre{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow:auto;margin:0 0 10px;color:#d8e0ea}
-  code{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+  h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px}
+  p{margin:0 0 12px;color:#cfd6df} code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 14px}
+  .grid{display:grid;grid-template-columns:130px 1fr;gap:10px 12px;align-items:center}
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .inp,select{width:100%;background:#14171c;border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--text);font:inherit}
   .btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 14px;border-radius:8px;cursor:pointer;font:inherit;font-weight:600}
   .btn.primary{background:var(--accent2);border-color:var(--accent2);color:#06131f}
   .btn:hover{filter:brightness(1.1)} .btn:disabled{opacity:.5;cursor:default}
   .status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)} .dot{width:9px;height:9px;border-radius:50%;background:var(--err)} .dot.ok{background:var(--ok)}
-  .tabs{display:flex;gap:4px;margin:0 0 10px} .tabs span{padding:5px 10px;border-radius:6px;cursor:pointer;color:var(--muted);border:1px solid transparent} .tabs span.on{color:var(--text);border-color:var(--line);background:var(--panel2)}
-  .os{display:none} .os.on{display:block}
-  a{color:var(--accent2)} .brand{display:flex;align-items:center;gap:10px;margin-bottom:22px;font-weight:700;font-size:16px}
+  .brand{display:flex;align-items:center;gap:10px;margin-bottom:22px;font-weight:700;font-size:16px}
   .brand svg{width:28px;height:28px} .ver{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 8px}
   small{color:var(--muted)}
 </style></head>
 <body><div class="wrap">
   <div class="brand"><svg viewBox="0 0 32 32" fill="none"><path d="M16 3 28 9.5v13L16 29 4 22.5v-13L16 3Z" stroke="#4ea1ff" stroke-width="1.8" stroke-linejoin="round"/><path d="M16 16 28 9.5M16 16v13M16 16 4 9.5" stroke="#4ea1ff" stroke-width="1.8" stroke-linejoin="round"/><circle cx="16" cy="16" r="3.2" fill="#ff8c42"/></svg>AgenticCAD <span class="ver" id="ver"></span></div>
-  <h1>One more thing: Claude Code</h1>
-  <p>AgenticCAD's agent runs on <b>Claude Code</b>, Anthropic's command-line tool. It is not bundled with this app, so install it once and sign in with your Claude account (or an API key). AgenticCAD finds it automatically afterwards.</p>
+  <h1>Choose your AI model &amp; API key</h1>
+  <p>AgenticCAD connects directly to your chosen provider using your own API key — <b>Google Gemini (Gemini 4 Neon, Carbon, Hydrogen)</b>, <b>Anthropic (Claude)</b>, <b>OpenAI</b>, or any <b>OpenAI-compatible endpoint</b> (OpenRouter, Ollama, LM Studio, MLX). Keys are stored locally in <code>settings.json</code> (mode 0600).</p>
 
   <div class="card">
-    <div class="status"><span class="dot" id="dot"></span><span id="st">checking…</span></div>
-    <div class="row" style="margin-top:12px"><button class="btn primary" id="check">Check again</button><button class="btn" id="go" disabled>Open AgenticCAD →</button></div>
-    <p style="margin:10px 0 0"><small id="searched"></small></p>
+    <div class="status" style="margin-bottom:14px"><span class="dot" id="dot"></span><span id="st">checking…</span></div>
+    <div class="grid">
+      <label for="prov">Provider</label>
+      <select id="prov">
+        <option value="gemini">Google Gemini (Gemini 4 Neon, Carbon, Hydrogen)</option>
+        <option value="anthropic">Anthropic (Claude API)</option>
+        <option value="openai">OpenAI (GPT / o-series)</option>
+        <option value="openai_compat">OpenAI-compatible (OpenRouter / Ollama / LM Studio / MLX)</option>
+      </select>
+      <label for="mod">Model</label>
+      <div class="row" style="gap:6px"><select id="mod" style="flex:1"></select><input id="mod-custom" class="inp" placeholder="custom model id" style="flex:1;display:none"></div>
+      <label for="key" id="key-lbl">API Key</label>
+      <input id="key" class="inp" type="password" autocomplete="off" placeholder="AIza… (or GEMINI_API_KEY env)">
+      <label for="burl" id="burl-lbl" style="display:none">Base URL</label>
+      <input id="burl" class="inp" style="display:none" placeholder="http://127.0.0.1:11434/v1 or https://openrouter.ai/api/v1">
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button class="btn primary" id="save">Save &amp; Open AgenticCAD →</button>
+      <button class="btn" id="open-anyway">Open workspace →</button>
+    </div>
+    <p style="margin:10px 0 0"><small id="msg"></small></p>
   </div>
 
-  <h2>1 · Install Claude Code</h2>
-  <div class="card">
-    <div class="tabs"><span data-os="mac">macOS</span><span data-os="win">Windows</span><span data-os="linux">Linux</span></div>
-    <div class="os" data-os="mac"><p>In Terminal:</p><pre>curl -fsSL https://claude.ai/install.sh | bash</pre><p><small>Or <code>brew install --cask claude-code</code>. Installs to <code>~/.local/bin/claude</code>.</small></p></div>
-    <div class="os" data-os="win"><p>In PowerShell:</p><pre>irm https://claude.ai/install.ps1 | iex</pre><p><small>Installs <code>claude.exe</code> under <code>%USERPROFILE%\.local\bin</code>. The npm install (<code>claude.cmd</code>) is not usable from a desktop app; use the installer above.</small></p></div>
-    <div class="os" data-os="linux"><p>In a terminal:</p><pre>curl -fsSL https://claude.ai/install.sh | bash</pre></div>
-    <p style="margin-top:8px"><small>Official instructions: <a href="https://docs.anthropic.com/en/docs/claude-code/setup" target="_blank" rel="noopener">docs.anthropic.com → Claude Code → Set up</a>. Claude Code is Anthropic's software under Anthropic's terms; AgenticCAD is a separate program that talks to it.</small></p>
-  </div>
-
-  <h2>2 · Sign in</h2>
-  <div class="card">
-    <div class="status" style="margin-bottom:10px"><span class="dot" id="adot"></span><span id="ast">checking sign-in…</span></div>
-    <p><b>Option A — your Claude account.</b> Open a terminal, run <code>claude</code>, and choose <b>Log in</b> (a browser window opens). A Claude Pro or Max subscription works. AgenticCAD reuses that login and never sees your password. The app cannot show that prompt itself because it runs Claude Code headless, which is why an expired login shows up here rather than as a pop-up. If you were logged in before, the session simply expired: run <code>claude</code> again.</p>
-    <p><b>Option B — an API key.</b> Paste an Anthropic Console key; it is stored in <code>settings.json</code> in your data folder (readable by you only) and passed to Claude Code, never to anyone else.</p>
-    <div class="row"><input id="key" type="password" autocomplete="off" placeholder="sk-ant-…" style="flex:1;min-width:240px;background:#14171c;border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--text);font:inherit"><button class="btn primary" id="savekey">Save key &amp; connect</button><button class="btn" id="clearkey" style="display:none">Remove key</button></div>
-    <p style="margin:8px 0 0"><small id="keymsg"></small></p>
-  </div>
-
-  <h2>3 · Come back here</h2>
-  <p>Press <b>Check again</b>. When Claude Code is found the agent connects and the button opens the workspace. Your designs live in <code id="ws"></code>.</p>
+  <p><small>Your designs and settings live in <code id="ws"></code>. You can switch providers, models, or API keys anytime in <b>Settings ▸ General</b>.</small></p>
 </div>
 <script>
-  const os = navigator.platform.startsWith('Mac') ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'linux';
-  const showOs = k => { document.querySelectorAll('[data-os]').forEach(el => el.classList.toggle('on', el.dataset.os === k)); };
-  document.querySelectorAll('.tabs span').forEach(t => t.onclick = () => showOs(t.dataset.os)); showOs(os);
-  fetch('/api/version').then(r => r.json()).then(v => document.getElementById('ver').textContent = 'v' + (v.version || ''));
-  const dot = document.getElementById('dot'), st = document.getElementById('st'), go = document.getElementById('go'), searched = document.getElementById('searched');
-  async function check(restart) {
-    st.textContent = 'checking…';
-    const c = await fetch('/api/agent/cli').then(r => r.json());
-    document.getElementById('ws').textContent = c.workspace;
-    if (!c.found) { dot.className = 'dot'; st.textContent = 'Claude Code not found'; searched.textContent = 'Looked on PATH and in: ' + c.searched.join(', '); go.disabled = true; return; }
-    dot.className = 'dot ok'; st.textContent = 'Claude Code found: ' + c.path + (c.connected ? ' · agent connected' : c.logged_in ? ' · connecting agent…' : ' · not signed in'); searched.textContent = '';
-    const adot = document.getElementById('adot'), ast = document.getElementById('ast');
-    if (c.logged_in) { adot.className = 'dot ok'; ast.textContent = 'Signed in' + (c.auth_method === 'api_key' ? ' with an API key' : c.auth_method ? ' (' + c.auth_method + ')' : ''); }
-    else { adot.className = 'dot'; ast.textContent = 'Not signed in — Claude Code has no valid login and no API key is set.' + (c.auth_error ? ' (' + c.auth_error + ')' : ''); }
-    document.getElementById('clearkey').style.display = c.api_key_set ? '' : 'none';
-    if (c.logged_in && !c.connected && restart) { await fetch('/api/agent/restart', { method: 'POST' }).catch(() => {}); }
-    go.disabled = !c.logged_in;
+  const PLACEHOLDERS = {
+    gemini: 'AIza… (or set GEMINI_API_KEY)',
+    anthropic: 'sk-ant-… (or set ANTHROPIC_API_KEY)',
+    openai: 'sk-… (or set OPENAI_API_KEY)',
+    openai_compat: 'Optional for localhost (required for OpenRouter / hosted APIs)',
+  };
+  let catalog = {};
+  const provEl = document.getElementById('prov'), modEl = document.getElementById('mod'), modCustom = document.getElementById('mod-custom');
+  const keyEl = document.getElementById('key'), burlEl = document.getElementById('burl');
+  const dot = document.getElementById('dot'), st = document.getElementById('st'), msg = document.getElementById('msg');
+
+  function fillModels(p, cur) {
+    const list = (catalog[p] || []).map(x => [x.id, x.label || x.id]);
+    const ids = list.map(x => x[0]);
+    const known = !cur || ids.includes(cur);
+    modEl.innerHTML = list.map(([id, lbl]) => `<option value="${id}" ${id === cur ? 'selected' : ''}>${lbl}</option>`).join('')
+      + `<option value="__custom" ${known ? '' : 'selected'}>custom…</option>`;
+    modCustom.value = known ? '' : (cur || '');
+    modCustom.style.display = modEl.value === '__custom' ? '' : 'none';
+    keyEl.placeholder = PLACEHOLDERS[p] || 'API key';
+    const showUrl = p === 'openai_compat';
+    document.getElementById('burl-lbl').style.display = burlEl.style.display = showUrl ? '' : 'none';
   }
-  async function setKey(key) {
-    const msg = document.getElementById('keymsg'); msg.textContent = key ? 'saving and connecting…' : 'removing key…';
-    const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ settings: { api_key: key }, restart: !!key }) });
-    const j = await r.json().catch(() => ({}));
-    msg.textContent = r.ok ? (key ? 'Key saved; agent restarted.' : 'Key removed.') : ('Failed: ' + (j.error || r.status));
-    document.getElementById('key').value = ''; check(false);
+  provEl.onchange = () => { const list = catalog[provEl.value] || []; fillModels(provEl.value, list.length ? list[0].id : ''); };
+  modEl.onchange = () => { modCustom.style.display = modEl.value === '__custom' ? '' : 'none'; };
+
+  async function init() {
+    const [ver, cli, set] = await Promise.all([
+      fetch('/api/version').then(r => r.json()).catch(() => ({})),
+      fetch('/api/agent/cli').then(r => r.json()).catch(() => ({})),
+      fetch('/api/settings').then(r => r.json()).catch(() => ({})),
+    ]);
+    if (ver.version) document.getElementById('ver').textContent = 'v' + ver.version;
+    if (cli.workspace) document.getElementById('ws').textContent = cli.workspace;
+    if (set.catalog) catalog = set.catalog;
+    const curP = (set.settings && (set.settings.provider || set.settings.resolved_provider)) || 'gemini';
+    if ([...provEl.options].some(o => o.value === curP)) provEl.value = curP;
+    fillModels(provEl.value, (set.settings && set.settings.model) || '');
+    if (set.settings && set.settings.base_url) burlEl.value = set.settings.base_url;
+    if (cli.logged_in || cli.connected) {
+      dot.className = 'dot ok';
+      st.textContent = `Ready · ${cli.provider} (${cli.model})` + (cli.connected ? ' · connected' : '');
+    } else {
+      dot.className = 'dot';
+      st.textContent = cli.auth_error || 'Choose a provider and enter your API key';
+    }
   }
-  document.getElementById('savekey').onclick = () => { const k = document.getElementById('key').value.trim(); if (k) setKey(k); };
-  document.getElementById('clearkey').onclick = () => setKey('');
-  document.getElementById('check').onclick = () => check(true);
-  go.onclick = () => location.href = '/tabs';
-  check(false); setInterval(() => check(false), 5000);
+  document.getElementById('save').onclick = async () => {
+    const p = provEl.value;
+    const m = modEl.value === '__custom' ? modCustom.value.trim() : modEl.value;
+    const k = keyEl.value.trim();
+    const b = burlEl.value.trim();
+    const s = { provider: p, model: m };
+    if (k) s.api_keys = { [p]: k };
+    if (b) s.base_url = b;
+    msg.textContent = 'Saving and connecting…';
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ settings: s, restart: true }) });
+    if (r.ok) location.href = '/tabs';
+    else { const j = await r.json().catch(() => ({})); msg.textContent = 'Failed: ' + (j.error || r.status); }
+  };
+  document.getElementById('open-anyway').onclick = () => location.href = '/tabs';
+  init();
 </script>
 </body></html>

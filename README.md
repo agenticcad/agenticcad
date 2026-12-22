@@ -2,7 +2,7 @@
 
 ![AgenticCAD in a real session: describe a part to the Assistant, the exact model appears, click a face, tweak it from the Design toolbar](docs/demo.gif)
 
-Describe the part; a Claude agent writes [build123d](https://build123d.readthedocs.io) code, the exact
+Describe the part; an AI agent (Google Gemini 4 Neon, Anthropic Claude, OpenAI, or any OpenAI-compatible API) writes [build123d](https://build123d.readthedocs.io) code, the exact
 OCCT kernel builds it, and the browser shows it live. Click faces, edges and bodies to reference them in
 chat, or use the Fusion-style toolbar to model by hand — every manual operation is written into the same
 script, so the design is always one reproducible Python file. Then generate GRBL toolpaths (adaptive
@@ -15,7 +15,7 @@ Makera Z1 from the same window. CAM and machine control are **experimental**.
 
 ```
 browser (three.js viewer · toolbar · sketch editor · chat) <-- websocket -->  server.py (FastAPI)
-                                                                               |-- agent.py       Claude Agent SDK session + in-process MCP tools
+                                                                               |-- agent.py       provider-agnostic Agent SDK session + in-process CAD/CAM tools
                                                                                |-- cad_kernel.py  build123d exec, exact B-rep, display meshing, export
                                                                                |-- cam_kernel.py  2.5D/3D toolpaths, GRBL post
                                                                                |-- drawing.py / threads.py / library.py / script_edit.py
@@ -26,9 +26,7 @@ browser (three.js viewer · toolbar · sketch editor · chat) <-- websocket --> 
 
 **Desktop app** (macOS Apple Silicon `.pkg`, Windows `.msi`; both show the licence and terms to accept during install): download from the
 [website](https://agenticcad.github.io/agenticcad/#download) or the [releases](https://github.com/agenticcad/agenticcad/releases).
-The app **requires [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) installed separately**
-(it is Anthropic's tool and is not bundled); the app shows a setup page with the install and sign-in steps if
-it is missing, and a "not signed in" banner with two fixes (run `claude` and log in, or paste an API key in Settings) when the login has expired. Builds are unsigned for now (macOS: if the installer is blocked, right-click → Open or System Settings → Privacy & Security → Open Anyway; Windows: SmartScreen → More info → Run anyway).
+The app connects directly to your chosen AI provider (**Google Gemini 4 Neon** by default, **Anthropic**, **OpenAI**, or any **OpenAI-compatible endpoint** such as OpenRouter, Ollama, LM Studio, or MLX) using your own API key; on first launch it shows a setup page where you pick a provider, model, and key. Builds are unsigned for now (macOS: if the installer is blocked, right-click → Open or System Settings → Privacy & Security → Open Anyway; Windows: SmartScreen → More info → Run anyway).
 Data lives in the OS user-data folder (`~/Library/Application Support/AgenticCAD`, `%LOCALAPPDATA%\AgenticCAD`).
 
 **From source:**
@@ -38,8 +36,7 @@ cd agenticcad
 .venv/bin/python server.py          # http://127.0.0.1:8765
 ```
 
-Auth: the Agent SDK's bundled Claude Code binary uses your Claude Code login; set `ANTHROPIC_API_KEY`
-to use an API key instead. The default model is Claude Opus 5.5 (`claude-opus-5-5`); change it in Settings ⚙ or with `AGENTICCAD_MODEL=<model id>`.
+Auth: paste your API key in Settings ⚙ (or on the `/setup` page), or set `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `OPENAI_COMPAT_API_KEY`. The default model is Gemini 4 Neon (`gemini-4-neon`); change provider or model in Settings ⚙ or with `AGENTICCAD_PROVIDER` / `AGENTICCAD_MODEL`.
 
 Setup from scratch: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
 
@@ -49,9 +46,7 @@ Setup from scratch: `python3 -m venv .venv && .venv/bin/pip install -r requireme
 .venv/bin/pip install briefcase==0.4.5
 .venv/bin/briefcase create macOS && .venv/bin/briefcase build macOS && .venv/bin/briefcase package macOS --adhoc-sign
 ```
-The `package` GitHub workflow does this for macOS and Windows on every published release and attaches the
-installers. `cleanup_paths` strips the Claude Code binary that the Agent SDK wheel ships, so the app never
-redistributes it; `agent.find_claude_cli()` locates the user's own install.
+The `package` GitHub workflow does this for macOS and Windows on every published release and attaches the installers.
 
 ## Agent tools (in-process MCP server `cad`)
 
@@ -157,7 +152,7 @@ Deleting the last body at a level is refused.
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python server.py        # http://127.0.0.1:8765 (PORT env overrides)
 ```
-Auth: the Claude Agent SDK uses your Claude Code login (or `ANTHROPIC_API_KEY`).
+Auth: set your API key in Settings ⚙ (or `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`).
 
 ## Fidelity model
 
@@ -519,7 +514,7 @@ the toolbar's Output menu gets **Slice** (`P`), ⚙ Settings gets a **3D printin
 
 ## Settings (the gear at the right of the top bar)
 
-Model (default Claude Opus 5.5; any Claude model id, or the Claude Code default), effort (low…max), max steps per turn, thinking
+Provider & model (default Google Gemini · Gemini 4 Neon; also Gemini 4 Carbon/Hydrogen, Anthropic Claude, OpenAI GPT/o-series, or any OpenAI-compatible Base URL), per-provider API keys (stored locally in `settings.json` mode `0600`), effort (low…max), max steps per turn, thinking
 summary on/off, web tools on/off, extra standing instructions, and **MCP servers** (stdio / http / sse
 configs as JSON, enable toggles, live connection status from the session). Saved to
 `workspace/settings.json`. Tabs: General, MCP servers, Extensions, Drawings & printing, Machines, Fixtures, Tools (the CAM libraries), Phone control. "Save & restart agent" starts a fresh session with the new options (the agent

@@ -24,7 +24,8 @@ import machine_link
 import phone_push
 import script_edit
 import slicer
-from agent import CadAgent, claude_cli_candidates, find_claude_cli
+import agent_sdk
+from agent import CadAgent
 from version import __version__
 
 import contextvars
@@ -394,18 +395,10 @@ _auth_cache: dict[str, Any] = {}
 
 
 async def _connect_agent() -> None:
-    """Start the Claude session of the design this task belongs to (after its model is built)."""
-    if find_claude_cli() is None:
-        await bus.emit({"type": "agent_missing_cli"})
-        return
-    async with _auth_lock:                                  # one sign-in check for every tab (a good answer holds 10 min)
-        if _auth_cache.get("ok") and time.time() - _auth_cache.get("t", 0) < 600:
-            auth = _auth_cache["auth"]
-        else:
-            auth = await asyncio.to_thread(agent.auth_status)
-            _auth_cache.update(ok=bool(auth.get("logged_in")), t=time.time(), auth=auth)
+    """Start the agent session of the design this task belongs to (after its model is built)."""
+    auth = await asyncio.to_thread(agent.auth_status)
     if not auth.get("logged_in"):
-        agent.auth_problem = "Claude Code is installed but not signed in."
+        agent.auth_problem = auth.get("error") or "Add an API key in Settings to use the assistant."
         await bus.emit({"type": "agent_auth_required", "text": agent.auth_problem})
         return
     try:
@@ -584,20 +577,30 @@ async def index() -> HTMLResponse:
 
 @app.get("/setup")
 async def setup_page() -> HTMLResponse:
-    """First-run page when Claude Code is not installed (the desktop app does not bundle it)."""
+    """First-run provider & API key setup page."""
     return HTMLResponse((ROOT / "static" / "setup.html").read_text())
 
 
 @app.get("/api/agent/cli")
 async def agent_cli():
-    """Where Claude Code was found (or not), so the setup page can poll while the user installs it."""
-    path = find_claude_cli()
-    auth = await asyncio.to_thread(agent.auth_status) if path else {"logged_in": False, "auth_method": "none", "error": None}
-    return {"found": path is not None, "path": path, "connected": agent.client is not None,
-            "logged_in": auth["logged_in"], "auth_method": auth["auth_method"], "auth_error": auth.get("error"),
-            "api_key_set": bool(agent.settings.get("api_key")),
-            "packaged": os.environ.get("AGENTICCAD_PACKAGED") == "1", "workspace": str(WORKSPACE),
-            "platform": sys.platform, "searched": claude_cli_candidates()}
+    """Active provider & API-key readiness status (used by the setup page and health checks)."""
+    cfg = agent.model_config()
+    auth = await asyncio.to_thread(agent.auth_status)
+    pub = agent.public_settings()
+    return {
+        "found": True,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "connected": agent.client is not None,
+        "logged_in": bool(auth.get("logged_in")),
+        "auth_method": auth.get("auth_method") or "none",
+        "auth_error": auth.get("error"),
+        "api_key_set": bool(pub.get("api_key_set")),
+        "api_keys_set": pub.get("api_keys_set") or {},
+        "packaged": os.environ.get("AGENTICCAD_PACKAGED") == "1",
+        "workspace": str(WORKSPACE),
+        "platform": sys.platform,
+    }
 
 
 def _model_event(source: str = "load") -> dict[str, Any]:
@@ -1909,24 +1912,13 @@ _dreaming = {"running": False, "last_check": None}
 
 
 async def _dream_llm(system: str, prompt: str) -> str:
-    """One answer from Claude with no tools (the consolidation pass), on the user's model and login."""
-    from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, query
-    from claude_agent_sdk.types import TextBlock
+    """One answer from the configured LLM with no tools (the consolidation pass), via agent_sdk."""
     st = agent.settings
-    d = WORKSPACE / "dreams"
-    d.mkdir(exist_ok=True)
-    opts = ClaudeAgentOptions(system_prompt=system, allowed_tools=[], tools=[], setting_sources=[], permission_mode="dontAsk",
-                              max_turns=1, cwd=str(d), model=st.get("model") or os.environ.get("AGENTICCAD_MODEL") or None,
-                              env={"ENABLE_TOOL_SEARCH": "false", **({"ANTHROPIC_API_KEY": st["api_key"]} if st.get("api_key") else {})})
-    cli = find_claude_cli()
-    if not cli:
-        raise RuntimeError("Claude Code is not installed")
-    opts.cli_path = cli
-    out: list[str] = []
-    async for msg in query(prompt=prompt, options=opts):
-        if isinstance(msg, AssistantMessage):
-            out += [b.text for b in msg.content if isinstance(b, TextBlock)]
-    return "".join(out)
+    cfg = agent.model_config(
+        provider_override=str(st.get("dream_provider") or ""),
+        model_override=str(st.get("dream_model") or ""),
+    )
+    return await agent_sdk.query_once(cfg, system, prompt)
 
 
 async def _dream_now(reason: str, runs: list[dict] | None = None) -> dict:
@@ -2007,13 +1999,19 @@ async def dreams_post(body: DreamBody):
 
 @app.get("/api/settings")
 async def settings_get():
-    return {"settings": agent.public_settings(), "models": agent.MODELS, "defaults": {k: v for k, v in agent.DEFAULT_SETTINGS.items() if k != "api_key"}}
+    return {
+        "settings": agent.public_settings(),
+        "models": agent.MODELS,
+        "providers": list(agent_sdk.PROVIDERS),
+        "catalog": agent_sdk.MODEL_CATALOG,
+        "defaults": {k: v for k, v in agent.DEFAULT_SETTINGS.items() if k not in ("api_key", "api_keys")},
+    }
 
 
 @app.post("/api/settings")
 async def settings_set(body: SettingsBody):
     patch = dict(body.settings)
-    if patch.get("api_key") == "__keep__":           # the browser never sees the key; this sentinel means "unchanged"
+    if patch.get("api_key") == "__keep__":           # the browser never sees keys; this sentinel means "unchanged"
         patch.pop("api_key")
     try:
         agent.save_settings(patch)

@@ -71,21 +71,35 @@ def _candidates() -> list[tuple[str, str, str, str, str]]:
 _cache: dict[str, Any] = {}
 
 
+def _safe_is_dir(p: str) -> bool:
+    try:
+        return Path(p).is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_file(p: str) -> bool:
+    try:
+        return Path(p).is_file()
+    except OSError:
+        return False
+
+
 def find_slicer(refresh: bool = False) -> SlicerInfo | None:
     """The installed slicer, or None. AGENTICCAD_SLICER=/path/to/exe[:profiles_dir] overrides detection."""
     if not refresh and "info" in _cache:
         return _cache["info"]
     info = None
     env = os.environ.get("AGENTICCAD_SLICER")
-    if env:
+    if env and env.lower() not in ("0", "none", "false", "off"):
         exe, _, prof = env.partition("::")
-        if Path(exe).is_file():
+        if _safe_is_file(exe):
             prof = prof or str(Path(exe).resolve().parent.parent / "Resources" / "profiles")
             info = SlicerInfo("OrcaSlicer", exe, prof, None, None)
-    if info is None:
+    if info is None and (not env or env.lower() not in ("0", "none", "false", "off")):
         for name, exe, prof, user, conf in _candidates():
-            if Path(exe).is_file() and Path(prof).is_dir():
-                info = SlicerInfo(name, exe, prof, user if Path(user).is_dir() else None, conf if Path(conf).is_file() else None)
+            if _safe_is_file(exe) and _safe_is_dir(prof):
+                info = SlicerInfo(name, exe, prof, user if _safe_is_dir(user) else None, conf if _safe_is_file(conf) else None)
                 break
     if info is not None:
         try:

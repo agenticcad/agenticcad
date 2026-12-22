@@ -5773,27 +5773,41 @@ document.getElementById('settings-btn').onclick = () => openSettings();
 const SET_TABS = [['general', 'General'], ['mcp', 'MCP servers'], ['ext', 'Extensions'], ['output', 'Drawings & printing'], ['machines', 'Machines'], ['fixtures', 'Fixtures'], ['tools', 'Tools'], ['lessons', 'Lessons'], ['phone', 'Phone control']];
 let lastSetTab = 'general';
 async function openSettings(tab) {
-  const [{ settings, models }, status] = await Promise.all([fetch('/api/settings').then(r => r.json()), fetch('/api/agent/status').then(r => r.json())]);
+  const [{ settings, models, catalog }, status] = await Promise.all([fetch('/api/settings').then(r => r.json()), fetch('/api/agent/status').then(r => r.json())]);
   const st = JSON.parse(JSON.stringify(settings));
   const d = document.createElement('div');
   const mcpStatus = Object.fromEntries((status.mcp || []).map(m => [m.name, m]));
-  const isKnown = !st.model || models.includes(st.model);
-  const modelOpts = ['', ...models].map(m => `<option value="${m}" ${m === (st.model || '') ? 'selected' : ''}>${m || '(Claude Code default)'}</option>`).join('') + `<option value="__custom" ${isKnown ? '' : 'selected'}>custom…</option>`;
+  const provLabels = {
+    gemini: 'Google Gemini (Gemini 4 Neon, Carbon, Hydrogen)',
+    anthropic: 'Anthropic (Claude API)',
+    openai: 'OpenAI (GPT / o-series)',
+    openai_compat: 'OpenAI-compatible (OpenRouter / Ollama / LM Studio / MLX)',
+    '': 'Auto (infer from model)',
+  };
+  const curProv = st.provider ?? 'gemini';
+  const provOpts = Object.entries(provLabels).map(([k, l]) => `<option value="${k}" ${k === curProv ? 'selected' : ''}>${l}</option>`).join('');
+  const keysSet = st.api_keys_set || {};
   d.innerHTML = `<div class="set-tabs">${SET_TABS.map(([k, l]) => `<button type="button" data-tab="${k}">${l}</button>`).join('')}</div>
   <div class="set-pane" data-pane="general"><div class="set-h">Agent</div><div class="set-grid">
-    <label>Model</label><div style="display:flex;gap:6px"><select id="s-model" style="flex:1">${modelOpts}</select><input id="s-model-custom" placeholder="model id" value="${isKnown ? '' : st.model}" style="flex:1;${isKnown ? 'display:none' : ''}"></div>
+    <label>Provider</label><select id="s-provider">${provOpts}</select>
+    <label>Model</label><div style="display:flex;gap:6px"><select id="s-model" style="flex:1"></select><input id="s-model-custom" placeholder="model id (e.g. gemini-4-neon)" value="" style="flex:1;display:none"></div>
     <label>Effort</label><select id="s-effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(e => `<option value="${e}" ${e === (st.effort || '') ? 'selected' : ''}>${e || '(default)'}</option>`).join('')}</select>
     <label>Max steps / turn</label><input id="s-turns" type="number" value="${st.max_turns}">
     <label>Thinking</label><select id="s-think"><option value="omitted" ${st.thinking_display !== 'summarized' ? 'selected' : ''}>hidden</option><option value="summarized" ${st.thinking_display === 'summarized' ? 'selected' : ''}>show summary in chat</option></select>
+    <label>Dream model</label><input id="s-dream-model" placeholder="optional: e.g. gemini-4-flash for idle lesson consolidation" value="${st.dream_model || ''}">
+    <label>Base URL</label><input id="s-baseurl" placeholder="optional: e.g. https://openrouter.ai/api/v1 or http://127.0.0.1:11434/v1" value="${st.base_url || ''}">
+    <label>Gemini API key</label><div style="display:flex;gap:6px;align-items:center"><input id="s-key-gemini" type="password" autocomplete="off" placeholder="${keysSet.gemini ? '•••••••• (set — leave blank to keep)' : 'AIza… (or GEMINI_API_KEY)'}" style="flex:1">${keysSet.gemini ? '<button class="btn small" id="s-key-gemini-clear" type="button">Clear</button>' : ''}</div>
+    <label>Anthropic API key</label><div style="display:flex;gap:6px;align-items:center"><input id="s-key-anthropic" type="password" autocomplete="off" placeholder="${keysSet.anthropic ? '•••••••• (set — leave blank to keep)' : 'sk-ant-… (or ANTHROPIC_API_KEY)'}" style="flex:1">${keysSet.anthropic ? '<button class="btn small" id="s-key-anthropic-clear" type="button">Clear</button>' : ''}</div>
+    <label>OpenAI API key</label><div style="display:flex;gap:6px;align-items:center"><input id="s-key-openai" type="password" autocomplete="off" placeholder="${keysSet.openai ? '•••••••• (set — leave blank to keep)' : 'sk-… (or OPENAI_API_KEY)'}" style="flex:1">${keysSet.openai ? '<button class="btn small" id="s-key-openai-clear" type="button">Clear</button>' : ''}</div>
+    <label>Compat API key</label><div style="display:flex;gap:6px;align-items:center"><input id="s-key-compat" type="password" autocomplete="off" placeholder="${keysSet.openai_compat ? '•••••••• (set — leave blank to keep)' : 'optional (OpenRouter / custom OpenAI-compatible)'}" style="flex:1">${keysSet.openai_compat ? '<button class="btn small" id="s-key-compat-clear" type="button">Clear</button>' : ''}</div>
     <label>Units</label><select id="s-units"><option value="" ${!st.units ? 'selected' : ''}>automatic (${st.units_auto} · ${st.units_auto_reason})</option><option value="mm" ${st.units === 'mm' ? 'selected' : ''}>millimetres</option><option value="in" ${st.units === 'in' ? 'selected' : ''}>inches</option></select>
-    <label>Web tools</label><label style="color:var(--text)"><input id="s-web" type="checkbox" ${st.web !== false ? 'checked' : ''}> allow WebFetch / WebSearch</label>
+    <label>Web tools</label><label style="color:var(--text)"><input id="s-web" type="checkbox" ${st.web !== false ? 'checked' : ''}> allow web search / grounding</label>
     <label>Simulation stock</label><select id="s-stock"><option value="voxel" ${st.sim_stock !== 'heightmap' ? 'selected' : ''}>voxel — smooth 3D stock (walls and floors meshed from a distance field, in a worker)</option><option value="heightmap" ${st.sim_stock === 'heightmap' ? 'selected' : ''}>height map — lighter, stepped walls</option></select>
     <label>Rendered simulation</label><label style="color:var(--text)"><input id="s-dof" type="checkbox" ${st.dof !== false ? 'checked' : ''}> depth of field (cinematic focus on the cut; turn off on a weak GPU — it is also switched off automatically when the frame rate drops)</label>
     <label>Machine camera</label><select id="s-cam" title="The picture from the machine's own camera. Applied while the machine is idle, never during a job.">${[[15, '1600 × 1200 · about 6 fps · sharpest'], [14, '1280 × 1024 · about 8 fps'], [12, '1024 × 768 · about 10 fps'], [10, '640 × 480 · about 22 fps · smoothest']].map(([v, l]) => `<option value="${v}" ${v === st.camera_resolution ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <label>Extra instructions</label><textarea id="s-extra" rows="3" placeholder="house rules, your machine, preferred materials…"></textarea>
-    <label>API key</label><div style="display:flex;gap:6px;align-items:center"><input id="s-key" type="password" autocomplete="off" placeholder="${st.api_key_set ? '•••••••• (set — leave blank to keep)' : 'optional: sk-ant-… instead of the Claude Code login'}" style="flex:1">${st.api_key_set ? '<button class="btn small" id="s-key-clear" type="button">Clear</button>' : ''}</div>
   </div>
-  <div class="muted" style="margin-top:12px">Status: ${status.connected ? 'connected' : 'not connected'} · model ${status.model} · effort ${status.effort}${status.session_id ? ' · session ' + status.session_id.slice(0, 8) : ''}${status.mcp_error ? ' · ' + status.mcp_error : ''}</div></div>
+  <div class="muted" style="margin-top:12px">Status: ${status.connected ? 'connected' : 'not connected'} · provider ${status.provider || st.resolved_provider || 'gemini'} · model ${status.model} · effort ${status.effort}${status.session_id ? ' · session ' + status.session_id.slice(0, 8) : ''}${status.mcp_error ? ' · ' + status.mcp_error : ''}</div></div>
   <div class="set-pane" data-pane="output">
   <div class="set-h">Shop drawings<span class="muted">Output ▸ Drawings (D)</span></div>
   <div class="set-grid" style="margin-top:6px">
@@ -5848,7 +5862,25 @@ async function openSettings(tab) {
   };
   renderExt(); window.extSettingsRefresh = () => { if (document.body.contains(extPane)) renderExt(); };
   d.querySelector('#s-extra').value = st.extra_prompt || '';
-  const sel = d.querySelector('#s-model'), custom = d.querySelector('#s-model-custom');
+  const provSel = d.querySelector('#s-provider'), sel = d.querySelector('#s-model'), custom = d.querySelector('#s-model-custom');
+  const populateModels = (prov, preferred) => {
+    const items = (catalog && prov && catalog[prov])
+      ? catalog[prov].map(x => [x.id, x.label || x.id])
+      : models.map(m => [m, m]);
+    const knownIds = items.map(x => x[0]);
+    const want = preferred !== undefined ? preferred : sel.value;
+    const isK = !want || knownIds.includes(want);
+    sel.innerHTML = [['', '(provider default)'], ...items].map(([id, lbl]) =>
+      `<option value="${esc(id)}" ${id === (isK ? want : '') ? 'selected' : ''}>${esc(lbl)}</option>`).join('')
+      + `<option value="__custom" ${isK ? '' : 'selected'}>custom…</option>`;
+    if (!isK && want && want !== '__custom') custom.value = want;
+    custom.style.display = sel.value === '__custom' ? '' : 'none';
+  };
+  populateModels(provSel.value, st.model || '');
+  provSel.onchange = () => {
+    const list = (catalog && catalog[provSel.value]) || [];
+    populateModels(provSel.value, list.length ? list[0].id : '');
+  };
   sel.onchange = () => { custom.style.display = sel.value === '__custom' ? '' : 'none'; };
   const renderMcp = () => {
     const box = d.querySelector('#s-mcp'); box.innerHTML = '';
@@ -5885,14 +5917,40 @@ async function openSettings(tab) {
       pm.onchange = () => { if (pm.value) fillProfiles(pm.value, false); else { pp.innerHTML = pf.innerHTML = '<option value="">(printer default)</option>'; } };
     } catch (e) { pm.innerHTML = '<option value="">—</option>'; }
   }
-  let clearKey = false; const kc = d.querySelector('#s-key-clear'); if (kc) kc.onclick = () => { clearKey = true; kc.textContent = 'will clear'; };
-  const collect = () => ({ model: sel.value === '__custom' ? custom.value.trim() : sel.value, effort: d.querySelector('#s-effort').value, max_turns: parseInt(d.querySelector('#s-turns').value) || 60,
-    thinking_display: d.querySelector('#s-think').value, web: d.querySelector('#s-web').checked, dof: d.querySelector('#s-dof').checked, sim_stock: d.querySelector('#s-stock').value, camera_resolution: +d.querySelector('#s-cam').value, units: d.querySelector('#s-units').value, extra_prompt: d.querySelector('#s-extra').value, mcp_servers: st.mcp_servers || {},
-    api_key: clearKey ? '' : (d.querySelector('#s-key').value.trim() || '__keep__'),
-    drawings: { material: d.querySelector('#s-dmat').value.trim(), sheet: d.querySelector('#s-dsheet').value },
-    print: slicerInfo ? { machine: d.querySelector('#s-pmach').value, process: d.querySelector('#s-pproc').value, filament: d.querySelector('#s-pfil').value,
-      layer_height: d.querySelector('#s-plh').value || null, sparse_infill_density: d.querySelector('#s-pinf').value || null, wall_loops: d.querySelector('#s-pwall').value || null,
-      enable_support: d.querySelector('#s-psup').checked, brim_type: d.querySelector('#s-pbrim').value } : (st.print || {}) });
+  const clearedKeys = {};
+  for (const [pk, id] of [['gemini', '#s-key-gemini-clear'], ['anthropic', '#s-key-anthropic-clear'], ['openai', '#s-key-openai-clear'], ['openai_compat', '#s-key-compat-clear']]) {
+    const btn = d.querySelector(id);
+    if (btn) btn.onclick = () => { clearedKeys[pk] = true; btn.textContent = 'will clear'; };
+  }
+  const collect = () => {
+    const api_keys = {};
+    for (const [pk, id] of [['gemini', '#s-key-gemini'], ['anthropic', '#s-key-anthropic'], ['openai', '#s-key-openai'], ['openai_compat', '#s-key-compat']]) {
+      const v = d.querySelector(id).value.trim();
+      if (clearedKeys[pk]) api_keys[pk] = '';
+      else if (v) api_keys[pk] = v;
+    }
+    return {
+      provider: provSel.value,
+      model: sel.value === '__custom' ? custom.value.trim() : sel.value,
+      effort: d.querySelector('#s-effort').value,
+      max_turns: parseInt(d.querySelector('#s-turns').value) || 60,
+      thinking_display: d.querySelector('#s-think').value,
+      dream_model: d.querySelector('#s-dream-model').value.trim(),
+      base_url: d.querySelector('#s-baseurl').value.trim(),
+      web: d.querySelector('#s-web').checked,
+      dof: d.querySelector('#s-dof').checked,
+      sim_stock: d.querySelector('#s-stock').value,
+      camera_resolution: +d.querySelector('#s-cam').value,
+      units: d.querySelector('#s-units').value,
+      extra_prompt: d.querySelector('#s-extra').value,
+      mcp_servers: st.mcp_servers || {},
+      api_keys,
+      drawings: { material: d.querySelector('#s-dmat').value.trim(), sheet: d.querySelector('#s-dsheet').value },
+      print: slicerInfo ? { machine: d.querySelector('#s-pmach').value, process: d.querySelector('#s-pproc').value, filament: d.querySelector('#s-pfil').value,
+        layer_height: d.querySelector('#s-plh').value || null, sparse_infill_density: d.querySelector('#s-pinf').value || null, wall_loops: d.querySelector('#s-pwall').value || null,
+        enable_support: d.querySelector('#s-psup').checked, brim_type: d.querySelector('#s-pbrim').value } : (st.print || {}),
+    };
+  };
   const errEl = d.querySelector('#s-err');
   const check = restart => { const e = libEd.validate(); if (e) { errEl.textContent = e.msg; showTab(e.tab); return KEEP_OPEN; } return { s: collect(), restart }; };
   const box = modal.querySelector('.box'); box.classList.add('wide');
@@ -5902,6 +5960,7 @@ async function openSettings(tab) {
   try {
     const libMsg = await libEd.commit();
     await api('/api/settings', { settings: r.s, restart: r.restart }); loadParams();
+    document.getElementById('authbanner')?.remove();
     if (typeof r.s.dof === 'boolean') { viewerPrefs.dof = r.s.dof; dofDisabledSlow = false; dofFrames = []; if (r.s.dof && renderedMode && !composer) ensureComposer().catch(() => {}); }
     if (r.s.sim_stock && (r.s.sim_stock === 'voxel') !== viewerPrefs.voxel) { viewerPrefs.voxel = r.s.sim_stock === 'voxel'; if (simRes) { live = null; simFrameShown = -1; showSimAt(simK().k); } }
     addMsg('system', (r.restart ? 'settings saved · agent restarting' : 'settings saved') + (libMsg ? ' · ' + libMsg : ''));
@@ -6552,10 +6611,11 @@ function showAuthBanner(text) {
     b.style.cssText = 'position:absolute;z-index:40;top:0;left:0;right:0;background:#3a2a1f;color:#ffd7b8;border-bottom:1px solid var(--accent);padding:8px 14px;font-size:12px;display:flex;gap:12px;align-items:center';
     document.getElementById('viewer').appendChild(b);
   }
-  b.innerHTML = `<b>Agent not signed in.</b><span style="flex:1">${(text || '').replace(/</g, '&lt;')} — run <code>claude</code> in a terminal and log in, or paste an API key.</span>
-    <a href="/setup" class="btn small primary" style="text-decoration:none">Sign in / API key</a><button class="btn small" id="authbanner-x">×</button>`;
+  b.innerHTML = `<b>API key needed.</b><span style="flex:1">${(text || 'Add a Gemini, Anthropic, OpenAI, or OpenAI-compatible API key in Settings.').replace(/</g, '&lt;')}</span>
+    <button class="btn small primary" id="authbanner-set">API Keys &amp; Model</button><button class="btn small" id="authbanner-x">×</button>`;
+  b.querySelector('#authbanner-set').onclick = () => openSettings('general');
   b.querySelector('#authbanner-x').onclick = () => b.remove();
-  setStatus('agent: sign-in needed');
+  setStatus('agent: API key needed');
 }
 function setStatus(t) { statusText.textContent = t; statusEl.className = t.includes('ready') ? 'ready' : ''; if (busy) statusEl.className = 'busy'; }
 function setBusy(b) { busy = b; stopBtn.style.display = b ? '' : 'none'; sendBtn.disabled = b; statusEl.className = b ? 'busy' : 'ready'; statusText.textContent = b ? 'agent working…' : 'agent ready'; if (!b) thinkingEl.style.display = 'none'; }

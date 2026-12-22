@@ -1,7 +1,7 @@
 """End-to-end agent test against an INSTALLED AgenticCAD: give the app an API key through its Settings API (the same
-path as a user pasting one), wait for the Claude session, send one real design request over the WebSocket, and check
-the agent built it. The key is read from ANTHROPIC_API_KEY, sent only to the app on localhost, and never printed.
-Usage: agent_smoke.py <base-url>"""
+path as a user pasting one), wait for the agent session, send one real design request over the WebSocket, and check
+the agent built it. The key is read from GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY, sent only to localhost,
+and never printed. Usage: agent_smoke.py <base-url>"""
 from __future__ import annotations
 
 import json
@@ -17,9 +17,13 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 base = sys.argv[1].rstrip("/")
-key = os.environ.get("ANTHROPIC_API_KEY", "")
+provider, key = "", ""
+for prov, env in (("gemini", "GEMINI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY")):
+    if os.environ.get(env):
+        provider, key = prov, os.environ[env]
+        break
 if not key:
-    print("SKIP no ANTHROPIC_API_KEY (forks and runs without the secret skip the agent test)"); sys.exit(0)
+    print("SKIP no GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY"); sys.exit(0)
 
 
 def call(path, payload=None, timeout=120):
@@ -36,9 +40,9 @@ def ok(cond, msg):
 
 
 cli = call("/api/agent/cli")
-ok(cli["found"], f"Claude Code found at {cli['path']}")
-r = call("/api/settings", {"settings": {"api_key": key}, "restart": True}, timeout=180)
-ok(r["settings"].get("api_key_set") is True and "api_key" not in r["settings"], "API key accepted and never echoed back")
+ok(cli["found"], f"agent SDK ready (provider {cli.get('provider')})")
+r = call("/api/settings", {"settings": {"provider": provider, "api_keys": {provider: key}}, "restart": True}, timeout=180)
+ok(r["settings"].get("api_keys_set", {}).get(provider) is True and "api_keys" not in r["settings"], "API key accepted and never echoed back")
 st = {}
 for _ in range(60):
     st = call("/api/agent/status")

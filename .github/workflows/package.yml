@@ -2,7 +2,7 @@
 # macOS: one .pkg for Apple silicon (arm64) and one for Intel (x64). Unsigned for now: macOS is ad-hoc signed (Gatekeeper warns), Windows MSI is unsigned (SmartScreen warns).
 # Both installers show the licence (packaging/INSTALLER-TERMS.txt + LICENSE) with Agree / I accept: macOS ships a .pkg
 # (`-p pkg` below) because a .dmg can't carry a licence step; the Windows MSI template has a licence dialog.
-# Claude Code is not bundled (pyproject cleanup_paths strips the SDK's copy); users install it separately.
+# Uses the built-in provider-agnostic agent_sdk (Gemini, Anthropic, OpenAI, OpenAI-compatible API keys).
 name: package
 on:
   release:

@@ -5,6 +5,17 @@ patch bumps fix things, a major bump changes something scripts or workspaces rel
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-22
+
+### Changed
+- **Provider-agnostic Agent SDK replaces Claude Agent SDK & Claude Code CLI.** AgenticCAD now ships its own lightweight multi-provider agent engine (`agent_sdk/`) using direct HTTP API keys — no external Claude Code CLI installation is required.
+- **Google Gemini 4 Neon is now the default model** (`gemini-4-neon`), alongside Gemini 4 Carbon (`gemini-4-carbon`), Gemini 4 Hydrogen (`gemini-4-hydrogen`), Gemini 3.8 Flash, Anthropic Claude API (`claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5`), OpenAI (`gpt-5`, `gpt-5-mini`, `gpt-4.1`, `o3`, `o4-mini`), and any OpenAI-compatible endpoint (OpenRouter, Ollama, LM Studio, MLX, llama.cpp).
+
+### Added
+- **Multi-provider Settings & Setup UI.** Settings ▸ General and the first-run `/setup` page let you choose a provider, select a model (or enter any custom model ID), configure an optional Base URL, and store masked per-provider API keys locally in `settings.json` (mode `0600`).
+- **Gemini 4 Neon native support.** Streaming SSE responses, thinking effort (`thinkingLevel`), exact multi-turn `thoughtSignature` preservation, native JSON Schema function declarations (`parametersJsonSchema`), inline vision screenshots, and explicit prompt context caching.
+- **Portable local session persistence & universal MCP bridge.** Sessions are saved as portable JSONL under `<doc_dir>/sessions/` with CAD-aware screenshot compaction, parallel read-only tool calls, zero-restart workspace `@tool` extension hot-reload, and external MCP server support across all providers.
+
 ## [1.9.13] — 2026-11-13
 
 ### Fixed

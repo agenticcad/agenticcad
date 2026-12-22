@@ -24,14 +24,12 @@ class FakeMachine:
         return {"z": {"ref": "top", "how": "auto Z probe (wired probe)"}}
 
 
-def _session_file(home, sid, lines):
-    d = home / ".claude" / "projects" / "-tmp-ws"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{sid}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+def _write_session(ag: CadAgent, sid: str, messages):
+    ag._sessions.rewrite(sid, messages)
 
 
-async def test_the_session_is_kept_and_resumed_after_a_relaunch(ag, tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home" / ".claude"))
+async def test_the_session_is_kept_and_resumed_after_a_relaunch(ag):
+    from agent_sdk.types import Message, TextBlock
     ag.session_id = "abc"
     ag._write_state()
     assert json.loads((ag.doc_dir / "state.json").read_text())["session"] == "abc"
@@ -40,19 +38,18 @@ async def test_the_session_is_kept_and_resumed_after_a_relaunch(ag, tmp_path, mo
     assert b.session_id == "abc"
     # its transcript is gone (another machine, cleared): the next start begins a fresh conversation
     assert not b._session_on_disk("abc")
-    _session_file(tmp_path / "home", "abc", [])
+    _write_session(b, "abc", [Message(role="user", content=[TextBlock("hi")])])
     assert b._session_on_disk("abc")
 
 
-async def test_the_resumed_conversation_is_shown_without_the_apps_preamble(ag, tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home" / ".claude"))
+async def test_the_resumed_conversation_is_shown_without_the_apps_preamble(ag):
+    from agent_sdk.types import Message, TextBlock, ToolCallBlock, ToolResultBlock
     ag.session_id = "s1"
-    _session_file(tmp_path / "home", "s1", [
-        {"type": "user", "message": {"content": "[Library parts available: X]\n[Note] the user did y\nprobe the plate"}},
-        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Probing Z now."}, {"type": "tool_use", "name": "t"}]}},
-        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
-        {"type": "user", "message": {"content": "[Image: source: x.jpg]"}},
-        {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "side"}]}},
+    _write_session(ag, "s1", [
+        Message(role="user", content=[TextBlock("[Library parts available: X]\n[Note] the user did y\nprobe the plate")]),
+        Message(role="assistant", content=[TextBlock("Probing Z now."), ToolCallBlock(id="c1", name="t", arguments={})]),
+        Message(role="user", content=[ToolResultBlock(tool_call_id="c1", name="t", content=[TextBlock("ok")])]),
+        Message(role="user", content=[TextBlock("[Image: source: x.jpg]")]),
     ])
     assert ag.chat_history() == [{"role": "user", "text": "probe the plate"}, {"role": "assistant", "text": "Probing Z now."}]
 

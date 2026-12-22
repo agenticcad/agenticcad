@@ -25,6 +25,7 @@ import inspect
 import json
 import math
 import re
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -102,6 +103,7 @@ class ExtError(Exception):
 
 # ------------------------------------------------------------------ registration (module-level, collected per exec)
 _PENDING: list["Entry"] = []
+_EXEC_LOCK = threading.RLock()
 
 
 @dataclass
@@ -397,19 +399,20 @@ def _extent_along(face: Any, ax: tuple[float, float, float]) -> tuple[float, flo
 # ------------------------------------------------------------------ loading
 def _exec_file(p: Path, module: str, layer: str) -> list[Entry]:
     import cad_kernel as ck
-    _PENDING.clear()
-    ns = ck.script_namespace()
-    ns.update(helper=helper, tool=tool, panel=panel, on_build=on_build, ui=ui, ExtError=ExtError)
-    ns["__name__"] = f"agenticcad_ext_{module}"
-    ns["__file__"] = str(p)
-    try:
-        exec(compile(p.read_text(), str(p), "exec"), ns)
-    except Exception as ex:  # noqa: BLE001
+    with _EXEC_LOCK:
         _PENDING.clear()
-        tb = traceback.format_exc().strip().splitlines()[-1]
-        return [Entry("broken", module, None, title=module, module=module, layer=layer, path=p, error=f"{tb}")]
-    out = list(_PENDING)
-    _PENDING.clear()
+        ns = ck.script_namespace()
+        ns.update(helper=helper, tool=tool, panel=panel, on_build=on_build, ui=ui, ExtError=ExtError)
+        ns["__name__"] = f"agenticcad_ext_{module}"
+        ns["__file__"] = str(p)
+        try:
+            exec(compile(p.read_text(), str(p), "exec"), ns)
+        except Exception as ex:  # noqa: BLE001
+            _PENDING.clear()
+            tb = traceback.format_exc().strip().splitlines()[-1]
+            return [Entry("broken", module, None, title=module, module=module, layer=layer, path=p, error=f"{tb}")]
+        out = list(_PENDING)
+        _PENDING.clear()
     for e in out:
         e.module, e.layer, e.path = module, layer, p
     return out

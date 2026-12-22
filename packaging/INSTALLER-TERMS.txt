@@ -6,7 +6,7 @@ By installing or using AgenticCAD you agree to the following.
 
 2. Commercial use needs a licence. Using AgenticCAD in a business, in products or services, or as part of paid work requires a commercial licence for each person who uses it: A$99 plus applicable tax per user per year, bought at https://agenticcad.github.io/agenticcad/#licence. Commercial licences are sold through Link (Stripe) and are governed by the Terms of Sale at https://agenticcad.github.io/agenticcad/terms.html, including a 14-day change-of-mind refund.
 
-3. Claude is separate. AgenticCAD drives Anthropic's Claude Code, which you install and sign in to yourself, or an Anthropic API key you provide. That usage is between you and Anthropic under Anthropic's terms and is not included in any AgenticCAD price.
+3. AI providers are separate. AgenticCAD connects directly to your chosen AI provider (Google Gemini, Anthropic, OpenAI, or an OpenAI-compatible endpoint) using an API key you provide. That usage is between you and your provider under their terms and is not included in any AgenticCAD price.
 
 4. Your designs are yours. You are responsible for checking parts, drawings, toolpaths and G-code before you manufacture anything or run a machine. The software is provided as described in the licence and the Terms of Sale; nothing here limits rights you have under the Australian Consumer Law or other consumer law that cannot be excluded.
 

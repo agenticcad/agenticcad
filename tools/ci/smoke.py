@@ -1,4 +1,4 @@
-"""Smoke-test an INSTALLED AgenticCAD against its local server: version, setup page without Claude Code, a real build
+"""Smoke-test an INSTALLED AgenticCAD against its local server: version, setup page, a real build
 (plate + inch-threaded holes + spur gear) over the WebSocket, STEP/STL export and shop drawings.
 Usage: smoke.py <base-url> <expected-version>. Exits non-zero on the first failure."""
 from __future__ import annotations
@@ -35,9 +35,9 @@ v = get("/api/version")
 ok(v["version"] == want, f"version {v['version']} == {want}")
 cli = get("/api/agent/cli")
 ok(cli["packaged"] is True, "running as the packaged app")
-print("claude cli found:", cli["found"], "searched:", len(cli["searched"]), "places")
+print("agent provider:", cli.get("provider"), "model:", cli.get("model"), "logged_in:", cli.get("logged_in"))
 status, html = get("/setup", raw=True)
-ok(status == 200 and b"Claude Code" in html, "setup page renders")
+ok(status == 200 and b"Gemini 4 Neon" in html, "setup page renders")
 status, html = get("/", raw=True)
 ok(status == 200 and b"settings-btn" in html, "main page renders")
 

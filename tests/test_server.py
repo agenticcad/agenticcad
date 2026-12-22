@@ -186,10 +186,14 @@ def test_render_save_and_motion_check_api(client):
 def test_settings_and_status_api(client):
     import server
     s = client.get("/api/settings").json()
-    assert "model" in s["settings"] and "claude-opus-5" in s["models"]
-    r = client.post("/api/settings", json={"settings": {"model": "claude-sonnet-5", "effort": "high", "max_turns": 30,
+    assert "model" in s["settings"] and "gemini-4-neon" in s["models"]
+    assert "providers" in s and "catalog" in s and "gemini" in s["catalog"]
+    r = client.post("/api/settings", json={"settings": {"provider": "anthropic", "model": "claude-sonnet-4-6",
+                                                        "api_keys": {"gemini": "test-key-123"}, "effort": "high", "max_turns": 30,
                                                         "mcp_servers": {"fs": {"type": "stdio", "command": "npx", "args": ["-y", "x"], "enabled": True}}}}).json()
-    assert r["settings"]["model"] == "claude-sonnet-5" and r["settings"]["mcp_servers"]["fs"]["type"] == "stdio"
+    assert r["settings"]["provider"] == "anthropic" and r["settings"]["model"] == "claude-sonnet-4-6"
+    assert r["settings"]["mcp_servers"]["fs"]["type"] == "stdio"
+    assert r["settings"]["api_keys_set"]["gemini"] is True and "api_keys" not in r["settings"]
     assert client.post("/api/settings", json={"settings": {"effort": "turbo"}}).status_code == 400
     assert s["settings"]["camera_resolution"] == 15 and server.camera.framesize == 15       # 1600 x 1200 unless asked otherwise
     assert server.camera.may_resize() is False                                               # not connected: not idle
@@ -198,8 +202,9 @@ def test_settings_and_status_api(client):
     client.post("/api/settings", json={"settings": {"camera_resolution": 15}})
     assert client.post("/api/settings", json={"settings": {"mcp_servers": {"bad": {"type": "http"}}}}).status_code == 400
     st = client.get("/api/agent/status").json()
-    assert st["connected"] is False and st["model"] == "claude-sonnet-5"
-    client.post("/api/settings", json={"settings": {"model": "", "effort": "", "max_turns": 60, "mcp_servers": {}}})
+    assert st["connected"] is False and st["model"] == "claude-sonnet-4-6" and st["provider"] == "anthropic"
+    client.post("/api/settings", json={"settings": {"provider": "gemini", "model": "gemini-4-neon",
+                                                    "api_keys": {"gemini": ""}, "effort": "", "max_turns": 60, "mcp_servers": {}}})
 
 
 def test_sketch_over_websocket(client):
@@ -224,11 +229,11 @@ def test_version_endpoint(client):
 
 def test_setup_page_and_cli_probe(client):
     r = client.get("/setup")
-    assert r.status_code == 200 and "Claude Code" in r.text
+    assert r.status_code == 200 and "Gemini 4 Neon" in r.text and "API key" in r.text
     r = client.get("/api/agent/cli")
     j = r.json()
-    assert set(j) >= {"found", "path", "connected", "searched", "workspace"}
-    assert isinstance(j["searched"], list) and j["searched"]
+    assert set(j) >= {"found", "provider", "model", "connected", "logged_in", "api_keys_set", "workspace"}
+    assert j["provider"] == "gemini"
 
 
 def test_drawing_and_print_settings_drive_the_buttons(client):

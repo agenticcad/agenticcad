@@ -362,14 +362,18 @@ async def test_settings_roundtrip_and_status(ag):
 
 
 async def test_api_key_setting_is_masked_and_used(ag, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    ag.save_settings({"api_key": "sk-ant-secret"})
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    ag.save_settings({"provider": "gemini", "api_keys": {"gemini": "gem-secret"}})
     pub = ag.public_settings()
-    assert "api_key" not in pub and pub["api_key_set"] is True
+    assert "api_key" not in pub and "api_keys" not in pub
+    assert pub["api_keys_set"]["gemini"] is True and pub["api_key_set"] is True
     assert oct((ag.workspace / "settings.json").stat().st_mode & 0o777) == "0o600"
-    assert ag.auth_status() == {"logged_in": True, "auth_method": "api_key", "error": None}
-    ag.save_settings({"api_key": ""})
-    assert ag.public_settings()["api_key_set"] is False
+    assert ag.auth_status() == {"logged_in": True, "auth_method": "api_key", "provider": "gemini", "error": None}
+    ag.save_settings({"provider": "anthropic", "api_key": "sk-ant-secret"})
+    assert ag.auth_status() == {"logged_in": True, "auth_method": "api_key", "provider": "anthropic", "error": None}
+    ag.save_settings({"api_key": "", "api_keys": {"gemini": "", "anthropic": ""}})
+    assert ag.public_settings()["api_key_set"] is False and ag.public_settings()["api_keys_set"]["gemini"] is False
 
 
 async def test_press_pull_refuses_curved_faces_and_empty_bodies_fail_loudly(ag):

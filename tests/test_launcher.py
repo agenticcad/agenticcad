@@ -1,4 +1,4 @@
-"""Desktop launcher helpers and Claude Code discovery (no window is opened)."""
+"""Desktop launcher helpers and API-key provider auth (no window is opened)."""
 from __future__ import annotations
 
 import os
@@ -209,49 +209,36 @@ def test_page_watch_stops_with_the_window():
     assert n.next is None
 
 
-def test_find_claude_cli_env_override_and_candidates(tmp_path, monkeypatch):
-    fake = tmp_path / "claude"; fake.write_text("#!/bin/sh\n"); fake.chmod(0o755)
-    monkeypatch.setenv("AGENTICCAD_CLAUDE", str(fake))
-    assert agent.find_claude_cli() == str(fake)
-    monkeypatch.setenv("AGENTICCAD_CLAUDE", str(tmp_path / "missing"))
-    monkeypatch.setenv("PATH", str(tmp_path / "emptybin"))
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    assert agent.find_claude_cli() is None
-    (tmp_path / ".local" / "bin").mkdir(parents=True)
-    loc = tmp_path / ".local" / "bin" / "claude"; loc.write_text("#!/bin/sh\n"); loc.chmod(0o755)
-    assert agent.find_claude_cli() == str(loc)
-    cands = agent.claude_cli_candidates()
-    assert str(loc) in cands and all(isinstance(c, str) for c in cands)
+def test_provider_inference_and_api_key_auth(tmp_path, monkeypatch):
+    import agent_sdk
+    # Default provider is Gemini (Gemini 4 Neon)
+    assert agent_sdk.infer_provider("gemini-4-neon") == "gemini"
+    assert agent_sdk.infer_provider("claude-sonnet-4-6") == "anthropic"
+    assert agent_sdk.infer_provider("gpt-5") == "openai"
+    assert agent_sdk.infer_provider("local-model") == "openai_compat"
+    assert agent_sdk.infer_provider("anything", explicit="openai_compat") == "openai_compat"
 
+    # API key checks work cleanly without any external CLI binary
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-def test_windows_candidates_and_cmd_shim_rejected(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
-    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    cands = agent.claude_cli_candidates()
-    assert any(c.endswith("claude.exe") for c in cands) and any("Roaming" in c for c in cands)
-    monkeypatch.delenv("AGENTICCAD_CLAUDE", raising=False)
-    monkeypatch.setattr(agent.shutil, "which", lambda name: str(tmp_path / "claude.cmd"))
-    assert agent.find_claude_cli() is None          # npm's .cmd shim cannot be spawned by the SDK
+    st_missing = agent_sdk.make_provider(agent_sdk.ModelConfig(provider="gemini", model="gemini-4-neon")).check_auth()
+    assert st_missing["logged_in"] is False and st_missing["error"]
 
+    st_gem = agent_sdk.make_provider(agent_sdk.ModelConfig(provider="gemini", model="gemini-4-neon", api_key="AIza-test")).check_auth()
+    assert st_gem["logged_in"] is True and st_gem["auth_method"] == "api_key"
 
-def test_auth_status_and_error_detection(tmp_path, monkeypatch):
-    # an API key (settings or env) counts as signed in without calling the CLI
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
-    assert agent.claude_auth_status(None)["auth_method"] == "api_key"
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
-    assert agent.claude_auth_status(None, api_key="sk-x")["logged_in"] is True
-    # no CLI at all
-    monkeypatch.setenv("PATH", str(tmp_path)); monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.delenv("AGENTICCAD_CLAUDE", raising=False)
-    st = agent.claude_auth_status(None)
-    assert st["logged_in"] is False and st["error"]
-    # a fake CLI answering like the real one
-    fake = tmp_path / "claude"; fake.write_text('#!/bin/sh\necho \'{"loggedIn": false, "authMethod": "none"}\'\n'); fake.chmod(0o755)
-    st = agent.claude_auth_status(str(fake))
-    assert st == {"logged_in": False, "auth_method": "none", "error": None}
-    for txt in ("Failed to authenticate: OAuth session expired and could not be refreshed", "Invalid API key · Please run /login", "Not logged in"):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    st_ant = agent_sdk.make_provider(agent_sdk.ModelConfig(provider="anthropic", model="claude-sonnet-4-6")).check_auth()
+    assert st_ant["logged_in"] is True and st_ant["auth_method"] == "api_key"
+
+    # Localhost OpenAI-compatible server needs no API key
+    st_loc = agent_sdk.make_provider(agent_sdk.ModelConfig(provider="openai_compat", model="local-model", base_url="http://127.0.0.1:11434/v1")).check_auth()
+    assert st_loc["logged_in"] is True and st_loc["auth_method"] == "local"
+
+    for txt in ("Failed to authenticate: 401 unauthorized", "Invalid API key", "authentication_error"):
         assert agent.AUTH_ERROR_RE.search(txt), txt
     assert not agent.AUTH_ERROR_RE.search("Model OK: 1 body")
 

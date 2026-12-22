@@ -1,8 +1,8 @@
 """AgenticCAD desktop launcher.
 
 - keeps the user's data in the OS user-data folder (Application Support / AppData / ~/.local/share)
-- finds Claude Code, which is NOT bundled and must be installed separately; opens the setup page if missing
 - starts the FastAPI server on a free localhost port in a background thread
+- opens /tabs when an AI provider API key (or local endpoint) is configured, or /setup on first run
 - shows the UI in a native window (pywebview: WKWebView on macOS, WebView2 on Windows)
 Works from a checkout too: `.venv/bin/python -m agenticcad` (with src/ on sys.path).
 """
@@ -287,8 +287,6 @@ def main() -> None:
         """Runs in a background thread while the splash is on screen: heavy imports, the server, then the real page."""
         say = (lambda t: window.evaluate_js(f"step({t!r})")) if window else (lambda t: print(t))
         say("Loading the CAD kernel (OCCT, build123d)")
-        import agent as agent_mod                   # noqa: E402  (after sys.path)
-        cli = agent_mod.find_claude_cli()
         say("Starting the local server")
         import uvicorn
         import server                               # noqa: E402  (reads AGENTICCAD_WORKSPACE at import)
@@ -302,7 +300,11 @@ def main() -> None:
                 break
             except Exception:
                 time.sleep(0.05)
-        state["url"] = base + ("/tabs" if cli else "/setup")
+        try:
+            ready = bool(server.agent.auth_status().get("logged_in"))
+        except Exception:
+            ready = False
+        state["url"] = base + ("/tabs" if ready or os.environ.get("AGENTICCAD_NO_SETUP") == "1" else "/setup")
         if window is not None:
             say("Opening the workspace")
             window.load_url(state["url"])

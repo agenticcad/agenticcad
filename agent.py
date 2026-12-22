@@ -1,9 +1,10 @@
 """
-Claude Agent SDK wrapper for AgenticCAD.
+Provider-agnostic Agent SDK wrapper for AgenticCAD.
 
-One long-lived ClaudeSDKClient session per server. Custom CAD tools run
-in-process (SDK MCP server) so they can touch the kernel and the browser bus.
-Also owns the "design" (a .py script file in workspace/designs) and the build history.
+Supports Google Gemini (Gemini 4 Neon, Pro, Flash), Anthropic (Claude), OpenAI (GPT / o-series),
+and OpenAI-compatible endpoints (OpenRouter, Ollama, LM Studio, MLX, llama.cpp) via API keys.
+Custom CAD/CAM tools run in-process via `agent_sdk.ToolRegistry` (plus external MCP servers via
+`agent_sdk.UniversalMCPClient`). Also owns the "design" (.py script in workspace/designs) and history.
 """
 from __future__ import annotations
 
@@ -12,18 +13,14 @@ import base64
 import json
 import os
 import sys
-import shutil
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from claude_agent_sdk import (
-    ClaudeSDKClient, ClaudeAgentOptions, tool, create_sdk_mcp_server,
-    AssistantMessage, UserMessage, SystemMessage, ResultMessage,
-)
-from claude_agent_sdk.types import StreamEvent, TextBlock, ToolUseBlock, ToolResultBlock
+import agent_sdk
 
 import build123d as b3d
 import cad_kernel as ck
@@ -41,35 +38,20 @@ import units as un
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
-# ---------------------------------------------------------------------------- Claude Code discovery
-# Claude Code is not bundled with the desktop app (it is installed and signed in separately). GUI apps get a
-# minimal PATH on macOS/Windows, so look in the places the official installers use as well as PATH.
-def claude_cli_candidates() -> list[str]:
-    home = Path.home()
-    if sys.platform == "win32":
-        cands = [home / ".local" / "bin" / "claude.exe",
-                 Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs" / "claude" / "claude.exe",
-                 Path(os.environ.get("APPDATA", home / "AppData" / "Roaming")) / "npm" / "claude.exe"]
-    else:
-        cands = [home / ".local" / "bin" / "claude", Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"),
-                 home / ".npm-global" / "bin" / "claude", Path("/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
-                 home / ".claude" / "local" / "claude"]
-    return [str(c) for c in cands]
+
+@dataclass
+class _ToolDef:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-def find_claude_cli() -> str | None:
-    """Path to a runnable Claude Code binary, or None. Env AGENTICCAD_CLAUDE overrides."""
-    env = os.environ.get("AGENTICCAD_CLAUDE")
-    if env and Path(env).is_file():
-        return env
-    exe = shutil.which("claude.exe" if sys.platform == "win32" else "claude")
-    if exe and not exe.lower().endswith((".cmd", ".bat", ".ps1")):
-        return exe
-    for c in claude_cli_candidates():
-        p = Path(c)
-        if p.is_file() and os.access(p, os.X_OK) and not c.endswith(".js"):
-            return str(p)
-    return None
+def tool(name: str, description: str, input_schema: dict[str, Any]):
+    """In-process tool decorator registered into `agent_sdk.ToolRegistry`."""
+    def _wrap(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]) -> _ToolDef:
+        return _ToolDef(name=name, description=description, input_schema=input_schema or {"type": "object", "properties": {}}, handler=fn)
+    return _wrap
 
 
 SYSTEM_PROMPT = """You are AgenticCAD, a CAD copilot. The user talks to you; you build and modify a
@@ -441,28 +423,7 @@ SCREENSHOT_VIEWS = ["iso", "iso_back", "front", "back", "left", "right", "top", 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9 _\-\.]+")
 
 
-AUTH_ERROR_RE = re.compile(r"failed to authenticate|oauth (session|token) (expired|invalid)|not logged in|invalid api key|"
-                           r"authentication_error|please run /login|run `?claude login`?|401 unauthorized|api key.*(invalid|missing|required)", re.I)
-
-
-def claude_auth_status(cli: str | None = None, api_key: str | None = None) -> dict[str, Any]:
-    """Ask Claude Code how it is signed in. Returns {logged_in, auth_method, error}. An API key (settings or
-    ANTHROPIC_API_KEY) counts as signed in. The app cannot show the login prompt itself: the SDK runs the CLI
-    headless, so sign-in happens once in a terminal (`claude`) or via an API key."""
-    import subprocess
-    key = api_key or os.environ.get("ANTHROPIC_API_KEY")
-    if key:
-        return {"logged_in": True, "auth_method": "api_key", "error": None}
-    cli = cli or find_claude_cli()
-    if not cli:
-        return {"logged_in": False, "auth_method": "none", "error": "Claude Code not found"}
-    try:
-        r = subprocess.run([cli, "auth", "status", "--json"], capture_output=True, text=True, timeout=20,
-                           env={**os.environ, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-        data = json.loads(r.stdout or "{}")
-        return {"logged_in": bool(data.get("loggedIn")), "auth_method": data.get("authMethod") or "none", "error": None}
-    except Exception as e:  # noqa: BLE001
-        return {"logged_in": False, "auth_method": "unknown", "error": f"{type(e).__name__}: {e}"}
+AUTH_ERROR_RE = re.compile(r"failed to authenticate|invalid api key|authentication_error|401 unauthorized|api key.*(invalid|missing|required)", re.I)
 
 
 def safe_name(name: str) -> str:
@@ -707,7 +668,12 @@ class CadAgent:
         self.emit = emit                     # broadcast an event to browsers
         self.screenshot_fn = screenshot_fn   # ask a browser to render a PNG (base64)
         self.model: ck.Model | None = None
-        self.client: ClaudeSDKClient | None = None
+        self.client: Any = None
+        self._engine: agent_sdk.AgentEngine | None = None
+        self._registry: agent_sdk.ToolRegistry | None = None
+        self._mcp_client: agent_sdk.UniversalMCPClient | None = None
+        self._sessions = agent_sdk.SessionStore(self.doc_dir)
+        self._client_fingerprint: tuple = ()
         self.busy = False
         self.session_id: str | None = None
         self.model_lock = asyncio.Lock()
@@ -716,7 +682,7 @@ class CadAgent:
         self.saved_code: str | None = None    # code as of last save/open
         self.notes: list[str] = []            # out-of-band events to tell the agent on the next turn
         self.settings = self._load_settings()
-        self.client_key = ""                   # the API key the running assistant was started with
+        self.client_key = ""                   # API key fingerprint the running assistant was started with
         self.library = Library(workspace)
         self.parts = PartLibrary(workspace)
         self.extensions = ext_mod.for_workspace(workspace)   # Python files that extend the app (ext_builtin + workspace/extensions)
@@ -730,7 +696,7 @@ class CadAgent:
         (workspace / "fixtures").mkdir(exist_ok=True)
         (workspace / "imports").mkdir(exist_ok=True)
         self.tool_handlers: dict[str, Any] = {}   # filled by _make_server()
-        self.auth_problem: str | None = None       # set when Claude Code is not signed in; shown as a banner in every tab
+        self.auth_problem: str | None = None       # set when no API key is configured for the active provider
         self.cam_code: str = ""               # CAM script working copy (workspace/cam.py)
         self.slice_result: slicer.SliceResult | None = None   # last 3D-printing slice (only when a slicer is installed)
         self.machine = None                    # machine_link.MachineControl (set by the server)
@@ -3512,11 +3478,40 @@ class CadAgent:
             return {"content": [{"type": "text", "text": f"{len(sug)} suggestion(s) shown in the Analytics report."}]}
 
         tools = [build_model, *([] if LEGACY_BUILD else [edit_model]), inspect_model, screenshot, export_model, get_code, save_design, machine_status, machine_control, cam_edit, machine_runs, report_suggestions, lessons_tool,
-                 cam_context, build_cam, get_cam_code, export_gcode, simulate_cam, check_interference, check_motion, feeds_speeds, save_machine, save_tool, build_machine, get_machine_code, build_fixture, get_fixture_code,
+                 cam_context, build_cam, get_cam_code, export_gcode, simulate_cam, limit_feeds_from_sim, check_interference, check_motion, feeds_speeds, save_machine, save_tool, build_machine, get_machine_code, build_fixture, get_fixture_code,
                  get_parameters, set_parameters, measure_tool, mass_properties, make_drawings, library_tool, kit_tool, sketch_tool,
                  extension_tool, show_panel, configurations_tool] + ext_tools + slicing_tools
-        self.tool_handlers = {t.name: t.handler for t in tools}     # name -> async handler (tests call these directly)
-        return create_sdk_mcp_server("cad", "0.4.0", tools=tools)
+
+        reg = agent_sdk.ToolRegistry()
+        for td in tools:
+            reg.register(td.name, td.description, td.input_schema, td.handler, source="builtin")
+
+        # Zero-restart dynamic provider for workspace @tool extensions
+        def _live_ext_tools() -> list[agent_sdk.ToolSpec]:
+            specs: list[agent_sdk.ToolSpec] = []
+            for entry in agent.extensions.tools(agent_only=True):
+                def _mk_h(ent):
+                    async def _h(args: dict[str, Any]) -> dict[str, Any]:
+                        try:
+                            return {"content": [{"type": "text", "text": await agent.ext_call(ent.id, args)}]}
+                        except Exception as ex:  # noqa: BLE001
+                            return {"content": [{"type": "text", "text": f"failed: {ex}"}], "is_error": True}
+                    return _h
+                specs.append(agent_sdk.ToolSpec(
+                    name=f"ext_{entry.name}",
+                    description=f"[extension {entry.module}] {entry.description or entry.name}",
+                    input_schema=entry.schema or {"type": "object", "properties": {}},
+                    handler=_mk_h(entry),
+                    source="extension",
+                ))
+            return specs
+
+        reg.add_dynamic_provider(_live_ext_tools)
+        if self._mcp_client is not None:
+            reg.add_dynamic_provider(self._mcp_client.tools)
+        self._registry = reg
+        self.tool_handlers = {t.name: t.handler for t in reg.all_tools()}     # name -> async handler (tests call these directly)
+        return reg
 
 
     # ------------------------------------------------------------------ 3D printing (external slicer)
@@ -3556,44 +3551,149 @@ class CadAgent:
         await self.emit({"type": "sliced", "result": res.to_dict() | {"summary": res.summary()}, "layers": layers})
         return res
 
-    # ------------------------------------------------------------------ settings (model, effort, MCP servers)
+    # ------------------------------------------------------------------ settings (provider, model, API keys, effort, MCP servers)
     DEFAULT_SETTINGS: dict[str, Any] = {
-        "model": "claude-opus-5-5",        # default model; "" = the Claude Code default
+        "provider": "gemini",              # "" (auto from model) | gemini | anthropic | openai | openai_compat
+        "model": "gemini-4-neon",          # default flagship model
         "effort": "",                      # "" = default; low | medium | high | xhigh | max
         "max_turns": 60,
         "draft_threads": True,             # agent builds during a turn model real=True threads plain; real build at the end
         "thinking_display": "omitted",     # omitted | summarized (shows the thinking summary in chat)
-        "web": True,                       # allow WebFetch / WebSearch
+        "web": True,                       # allow provider web search / grounding
         "dof": True,                       # rendered simulation: depth of field (post-processing; off for weak GPUs)
         "sim_stock": "voxel",              # simulation stock in the viewer: "voxel" (smooth 3D, Web Worker) or "heightmap" (lighter)
         "camera_resolution": 15,           # machine camera frame size: a machine_link.CAMERA_SIZES key (15 = 1600 x 1200, about 6 fps)
         "mcp_servers": {},                 # name -> {type: stdio|http|sse, command, args, env, url, headers, enabled}
         "extra_prompt": "",                # appended to the system prompt (house rules, machine notes...)
         "dream": True,                     # consolidate the lessons learnt in the background while the app is idle (dream.py)
-        "api_key": "",                     # Anthropic API key (alternative to the Claude Code login); kept in settings.json (0600)
+        "dream_provider": "",              # optional provider override for idle dream consolidation
+        "dream_model": "",                 # optional model override for idle dream consolidation (e.g. gemini-4-flash)
+        "base_url": "",                    # optional base URL (OpenRouter, Ollama, LM Studio, MLX, llama.cpp, proxy)
+        "api_keys": {},                    # per-provider API keys: {gemini, anthropic, openai, openai_compat}; kept in settings.json (0600)
+        "api_key": "",                     # legacy single API key field (mapped transparently for backward compatibility)
         "units": "",                       # display/default units: "" = auto (US timezone → in, else mm) | mm | in
         "drawings": {"material": "", "sheet": "A4"},   # shop-drawing defaults (ribbon Drawings button, agent tool without args)
         "print": {"machine": "", "process": "", "filament": "", "layer_height": None, "sparse_infill_density": None,
                   "wall_loops": None, "enable_support": False, "brim_type": ""},   # 3D-printing defaults (ribbon Slice button)
     }
     PRINT_OVERRIDE_KEYS = ("layer_height", "sparse_infill_density", "wall_loops", "enable_support", "brim_type")
-    MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5", "claude-opus-5", "claude-opus-4-8", "claude-haiku-4-5"]
+    MODELS = [
+        item["id"]
+        for prov in agent_sdk.PROVIDERS
+        for item in agent_sdk.MODEL_CATALOG.get(prov, [])
+    ]
 
     def _settings_path(self) -> Path:
         return self.workspace / "settings.json"
 
     def _load_settings(self) -> dict[str, Any]:
         st = dict(self.DEFAULT_SETTINGS)
+        st["api_keys"] = {}
+        loaded: dict[str, Any] = {}
         try:
-            st.update(json.loads(self._settings_path().read_text()))
+            raw = json.loads(self._settings_path().read_text())
+            if isinstance(raw, dict):
+                loaded = raw
+                st.update(loaded)
         except Exception:
             pass
         for k in ("drawings", "print"):            # nested groups: keep new default keys when an older settings.json lacks them
             st[k] = {**self.DEFAULT_SETTINGS[k], **(st.get(k) or {})}
+        if not isinstance(st.get("api_keys"), dict):
+            st["api_keys"] = {}
+        else:
+            st["api_keys"] = {str(k): str(v) for k, v in st["api_keys"].items() if v}
+        # Migrate legacy single `api_key` cleanly into `api_keys["anthropic"]` if no per-provider key exists yet
+        if st.get("api_key") and not st["api_keys"].get("anthropic") and str(st["api_key"]).startswith("sk-ant-"):
+            st["api_keys"]["anthropic"] = str(st["api_key"])
+        # Upgrade path for pre-generic-SDK settings.json that had a Claude model or sk-ant key without an explicit provider
+        if loaded and "provider" not in loaded:
+            if str(loaded.get("api_key") or "").startswith("sk-ant-"):
+                st["provider"] = "anthropic"
+            elif loaded.get("model"):
+                st["provider"] = agent_sdk.infer_provider(str(loaded["model"]), "")
         return st
 
+    def resolved_provider(self, provider_override: str = "", model_override: str = "") -> str:
+        prov = provider_override or self.settings.get("provider") or os.environ.get("AGENTICCAD_PROVIDER") or ""
+        model = model_override or self.settings.get("model") or os.environ.get("AGENTICCAD_MODEL") or ""
+        return agent_sdk.infer_provider(model, prov)
+
+    def _provider_api_key(self, provider: str) -> str:
+        p = agent_sdk.providers.normalize_provider(provider)
+        keys = self.settings.get("api_keys") or {}
+        if keys.get(p):
+            return str(keys[p])
+        if p == "openai_compat" and keys.get("local"):
+            return str(keys["local"])
+        legacy = str(self.settings.get("api_key") or "")
+        if legacy:
+            if p == "anthropic" or not keys:
+                return legacy
+        env_map = {
+            "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            "anthropic": ("ANTHROPIC_API_KEY",),
+            "openai": ("OPENAI_API_KEY",),
+            "openai_compat": ("OPENAI_COMPAT_API_KEY", "OPENROUTER_API_KEY"),
+        }
+        for var in env_map.get(p, ()):
+            if os.environ.get(var):
+                return os.environ[var]
+        return ""
+
+    def model_config(self, *, provider_override: str = "", model_override: str = "") -> agent_sdk.ModelConfig:
+        st = self.settings
+        prov = self.resolved_provider(provider_override, model_override)
+        model = (model_override or st.get("model") or os.environ.get("AGENTICCAD_MODEL") or "").strip()
+        if not model or (provider_override and not model_override):
+            model = agent_sdk.DEFAULT_MODELS.get(prov, "gemini-4-neon")
+        return agent_sdk.ModelConfig(
+            provider=prov,
+            model=model,
+            api_key=self._provider_api_key(prov),
+            base_url=str(st.get("base_url") or ""),
+            effort=str(st.get("effort") or ""),
+            thinking_display=str(st.get("thinking_display") or "omitted"),
+            web_search=bool(st.get("web", True)),
+            context_cache=True,
+        )
+
+    def _active_fingerprint(self) -> tuple:
+        cfg = self.model_config()
+        return (cfg.provider, cfg.model, cfg.api_key, cfg.base_url, cfg.effort, cfg.thinking_display, bool(self.settings.get("web", True)))
+
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        st = {**self.settings, **{k: v for k, v in patch.items() if k in self.DEFAULT_SETTINGS}}
+        st = {**self.settings, **{k: v for k, v in patch.items() if k in self.DEFAULT_SETTINGS and k != "api_keys"}}
+        merged_keys = dict(self.settings.get("api_keys") or {})
+        if isinstance(patch.get("api_keys"), dict):
+            for pk, pv in patch["api_keys"].items():
+                if pv == "__keep__":
+                    continue
+                npk = agent_sdk.providers.normalize_provider(str(pk))
+                if not pv:
+                    merged_keys.pop(npk, None)
+                    merged_keys.pop(str(pk), None)
+                else:
+                    merged_keys[npk] = str(pv).strip()
+        if "api_key" in patch and patch["api_key"] != "__keep__":
+            raw_k = str(patch["api_key"] or "").strip()
+            st["api_key"] = raw_k
+            # Keep active/anthropic per-provider slot synced when legacy api_key is written directly
+            target_p = "anthropic" if raw_k.startswith("sk-ant-") else agent_sdk.infer_provider(str(st.get("model") or ""), str(st.get("provider") or ""))
+            if raw_k:
+                merged_keys.setdefault(target_p, raw_k)
+                if "api_keys" not in patch:
+                    merged_keys[target_p] = raw_k
+            elif "api_keys" not in patch:
+                merged_keys.pop(target_p, None)
+                merged_keys.pop("anthropic", None)
+        st["api_keys"] = merged_keys
+
+        if st.get("provider"):
+            np = agent_sdk.providers.normalize_provider(str(st["provider"]))
+            if np not in agent_sdk.PROVIDERS:
+                raise ValueError(f"provider must be one of {agent_sdk.PROVIDERS} or empty for auto")
+            st["provider"] = np
         if st.get("effort") not in ("", "low", "medium", "high", "xhigh", "max"):
             raise ValueError("effort must be one of low, medium, high, xhigh, max")
         st["max_turns"] = int(st.get("max_turns") or 60)
@@ -3621,7 +3721,7 @@ class CadAgent:
         path = self._settings_path()
         path.write_text(json.dumps(st, indent=2))
         try:
-            path.chmod(0o600)                  # may hold an API key
+            path.chmod(0o600)                  # holds API keys
         except OSError:
             pass
         return st
@@ -3631,19 +3731,27 @@ class CadAgent:
         return self.settings.get("units") or un.detect_default_units()[0]
 
     def public_settings(self) -> dict[str, Any]:
-        """Settings safe to send to the browser: the API key is never returned, only whether one is set."""
-        st = {k: v for k, v in self.settings.items() if k != "api_key"}
-        st["api_key_set"] = bool(self.settings.get("api_key"))
+        """Settings safe to send to the browser: API keys are never returned, only whether each is set."""
+        st = {k: v for k, v in self.settings.items() if k not in ("api_key", "api_keys")}
+        prov = self.resolved_provider()
+        keys_set = {p: bool(self._provider_api_key(p)) for p in agent_sdk.PROVIDERS}
+        st["api_keys_set"] = keys_set
+        st["api_key_set"] = bool(self.settings.get("api_key")) or bool(keys_set.get(prov))
+        st["resolved_provider"] = prov
         guess, reason = un.detect_default_units()
         st["units_resolved"] = self.settings.get("units") or guess
         st["units_auto"] = guess; st["units_auto_reason"] = reason
         return st
 
     def auth_status(self) -> dict[str, Any]:
-        return claude_auth_status(find_claude_cli(), self.settings.get("api_key") or None)
+        cfg = self.model_config()
+        return agent_sdk.make_provider(cfg).check_auth()
 
     def _mcp_configs(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"cad": self._make_server()}
+        return {"cad": {"type": "builtin"}, **self._external_mcp_configs()}
+
+    def _external_mcp_configs(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
         for name, cfg in (self.settings.get("mcp_servers") or {}).items():
             if not cfg.get("enabled", True) or name == "cad":
                 continue
@@ -3659,149 +3767,113 @@ class CadAgent:
         return out
 
     async def agent_status(self) -> dict[str, Any]:
-        st: dict[str, Any] = {"connected": self.client is not None, "busy": self.busy, "session_id": self.session_id, "cli": find_claude_cli(),
-                              "auth_required": self.auth_problem,
-                              "model": self.settings.get("model") or "(default)", "effort": self.settings.get("effort") or "(default)",
-                              "mcp": []}
-        if self.client is not None:
-            try:
-                res = await asyncio.wait_for(self.client.get_mcp_status(), 5)
-                for srv in res.get("mcpServers", []):
-                    st["mcp"].append({"name": srv.get("name"), "status": srv.get("status"),
-                                      "info": (srv.get("serverInfo") or {}).get("name"), "error": srv.get("error")})
-            except Exception as e:  # noqa: BLE001
-                st["mcp_error"] = f"{type(e).__name__}: {e}"
+        cfg = self.model_config()
+        st: dict[str, Any] = {
+            "connected": self.client is not None,
+            "busy": self.busy,
+            "session_id": self.session_id,
+            "provider": cfg.provider,
+            "auth_required": self.auth_problem,
+            "model": cfg.model,
+            "effort": self.settings.get("effort") or "(default)",
+            "mcp": list(self._mcp_client.status_list()) if self._mcp_client is not None else [],
+        }
         return st
 
     async def restart(self) -> None:
-        """Apply settings: tear the Claude session down and start a fresh one (conversation is lost)."""
+        """Apply settings: tear the active session down and start a fresh one (keeping settings)."""
         if self.busy:
             await self.interrupt()
         await self.stop()
         self.client = None
         await self.start()
+        cfg = self.model_config()
         self.notes.append("The app restarted your session with new settings; the chat history before this point is not available to you.")
         await self.emit({"type": "agent_ready"})
-        await self.emit({"type": "info", "text": f"agent restarted · model {self.settings.get('model') or 'default'}"
+        await self.emit({"type": "info", "text": f"agent restarted · {cfg.provider} · {cfg.model}"
                          + (f" · effort {self.settings['effort']}" if self.settings.get("effort") else "")})
 
     # ------------------------------------------------------------------ session
     def _session_on_disk(self, sid: str) -> bool:
-        """Does Claude Code still have this conversation (its transcript) to resume?"""
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-        try:
-            return any(base.glob(f"*/{sid}.jsonl"))
-        except OSError:
-            return False
+        return self._sessions.exists(sid)
 
     def chat_history(self, limit: int = 60, since: float | None = None) -> list[dict[str, str]]:
-        """The resumable conversation's messages (user text without the app's [..] preamble lines, assistant text), so a
-        page opened after a relaunch shows what the assistant still remembers. since: only messages from then (epoch s),
-        each with its time "t" - what the user said about a run, for the lessons pass (dream.py)."""
+        """The resumable conversation's messages (user text without [..] preamble lines, assistant text)."""
         if not self.session_id:
             return []
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-        f = next(iter(base.glob(f"*/{self.session_id}.jsonl")), None)
-        if f is None:
-            return []
-        out: list[dict[str, str]] = []
-        try:
-            lines = f.read_text(errors="replace").splitlines()
-        except OSError:
-            return []
-        for ln in lines:
-            try:
-                d = json.loads(ln)
-            except ValueError:
-                continue
-            if d.get("isSidechain") or d.get("type") not in ("user", "assistant"):
-                continue
-            c = (d.get("message") or {}).get("content")
-            blocks = [{"type": "text", "text": c}] if isinstance(c, str) else (c if isinstance(c, list) else [])
-            text = "\n\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
-            if d["type"] == "user":
-                text = re.sub(r"\A(?:\[(?:Library parts available|Design|Note|Machine)[^\n]*\n+)+", "", text).strip()
-                if text.startswith("[Image") or text.startswith("[Request interrupted"):
-                    continue
-            if text:
-                if since is not None:
-                    try:
-                        import datetime as _dt
-                        ts = _dt.datetime.fromisoformat(str(d.get("timestamp", "")).replace("Z", "+00:00")).timestamp()
-                    except ValueError:
-                        continue
-                    if ts < since:
-                        continue
-                    out.append({"role": d["type"], "text": text[:1500], "t": time.strftime("%H:%M", time.localtime(ts))})
-                else:
-                    out.append({"role": d["type"], "text": text})
-        return out[-limit:]
+        return self._sessions.chat_history(self.session_id, limit=limit, since=since)
 
-    async def start(self) -> None:
+    def _build_system_prompt(self, ext_mcp_names: list[str]) -> str:
         st = self.settings
-        if self.session_id and not self._session_on_disk(self.session_id):
-            self.session_id = None                 # gone (cleared by Claude Code, another machine): start a fresh one
-            self._write_state()
-        mcp = self._mcp_configs()
-        allowed = ["mcp__cad__*"] + [f"mcp__{n}__*" for n in mcp if n != "cad"]
-        builtin: list[str] = []                    # no Bash/Edit/Write/Read: the agent works through the CAD tools only
-        if st.get("web", True):
-            allowed += ["WebFetch", "WebSearch"]; builtin = ["WebFetch", "WebSearch"]
         u = self.units()
         prompt = SYSTEM_PROMPT.replace("{UNITS_LONG}", "inches" if u == "in" else "millimetres").replace("{UNITS}", u)
         if LEGACY_BUILD:
             for new, legacy in LEGACY_PROMPT_SWAPS:
                 assert new in prompt, "legacy swap out of date"
                 prompt = prompt.replace(new, legacy)
-        if len(mcp) > 1:
-            prompt += "\n\nExternal MCP servers connected (their tools are prefixed mcp__<server>__): " + ", ".join(n for n in mcp if n != "cad") + "."
+        if ext_mcp_names:
+            prompt += "\n\nExternal MCP servers connected (their tools are prefixed mcp__<server>__): " + ", ".join(ext_mcp_names) + "."
         if slicer.find_slicer() is not None:
             prompt += ("\n\n3D printing: a slicer is installed on this computer, so `slice_for_printing` (and `slicer_info`) are available. "
                        "When the user wants to print a part, slice it and report layers/time/filament; the layers appear in the viewer. "
                        "Do not invent printer or filament names: take them from `slicer_info`.")
         if st.get("extra_prompt"):
             prompt += "\n\nAdditional instructions from the user:\n" + st["extra_prompt"]
-        kw: dict[str, Any] = {}
-        if st.get("effort"):
-            kw["effort"] = st["effort"]
-        if st.get("thinking_display") == "summarized":
-            kw["thinking"] = {"type": "adaptive", "display": "summarized"}
-        options = ClaudeAgentOptions(
+        return prompt
+
+    async def start(self) -> None:
+        st = self.settings
+        if self.session_id and not self._session_on_disk(self.session_id):
+            self.session_id = None
+            self._write_state()
+
+        # Connect any user-configured external MCP servers (universal MCP bridge)
+        ext_mcp = self._external_mcp_configs()
+        if self._mcp_client is not None:
+            await self._mcp_client.close()
+            self._mcp_client = None
+        if ext_mcp:
+            self._mcp_client = agent_sdk.UniversalMCPClient()
+            await self._mcp_client.connect_all(ext_mcp)
+
+        reg = self._make_server()
+        cfg = self.model_config()
+        provider = agent_sdk.make_provider(cfg)
+        prompt = self._build_system_prompt(list(ext_mcp.keys()))
+
+        self._engine = agent_sdk.AgentEngine(
+            provider=provider,
+            registry=reg,
+            sessions=self._sessions,
+            emit=self.emit,
             system_prompt=prompt,
-            mcp_servers=mcp,
-            allowed_tools=allowed,
-            tools=builtin,
-            strict_mcp_config=True,                # only the servers configured here (cad + Settings ▸ MCP), not the user's claude.ai connectors
-            permission_mode="dontAsk",
-            include_partial_messages=True,
-            cwd=str(self.doc_dir),                 # each open design's session works in its own folder
-            setting_sources=[],
-            model=st.get("model") or os.environ.get("AGENTICCAD_MODEL") or None,
+            session_id=self.session_id,
             max_turns=int(st.get("max_turns") or 60),
-            # keep the CAD tools loaded up front instead of deferred behind ToolSearch
-            env={"ENABLE_TOOL_SEARCH": "false", **({"ANTHROPIC_API_KEY": st["api_key"]} if st.get("api_key") else {})},
-            max_buffer_size=8 * 1024 * 1024,   # screenshots + big tool results (default 1 MB is too small)
-            # a tab whose assistant was put to sleep (more open tabs than live assistants) picks its conversation up again
-            **({"resume": self.session_id} if self.session_id and "resume" not in kw else {}),
-            **kw,
         )
-        cli = find_claude_cli()                 # not bundled in the desktop app; GUI PATH is minimal
-        if cli:
-            options.cli_path = cli
-        self.client = ClaudeSDKClient(options=options)
-        await self.client.connect()
+        self.client = self._engine
+        self.session_id = self._engine.session_id
+        self._write_state()
         self.client_key = st.get("api_key") or ""
+        self._client_fingerprint = self._active_fingerprint()
         self.auth_problem = None
 
     async def stop(self) -> None:
-        if self.client:
-            c, self.client = self.client, None              # a stopped (sleeping) tab's assistant starts again when shown
+        eng, self._engine = self._engine, None
+        c, self.client = self.client, None
+        if eng is not None:
+            await eng.close()
+        elif c is not None and hasattr(c, "disconnect"):
             await c.disconnect()
+        if self._mcp_client is not None:
+            mc, self._mcp_client = self._mcp_client, None
+            await mc.close()
 
     async def interrupt(self) -> None:
         if self._cam_stop is not None:                    # a CAM build in progress stops too
             self._cam_stop.set()
-        if self.client and self.busy:
+        if self._engine is not None and self.busy:
+            self._engine.interrupt()
+        elif self.client is not None and self.busy and hasattr(self.client, "interrupt"):
             await self.client.interrupt()
 
     def _expand_selection(self, selection: Any) -> str:
@@ -3830,7 +3902,6 @@ class CadAgent:
         out = []
         img_dir = self.workspace / "images"
         img_dir.mkdir(exist_ok=True)
-        import base64
         for i, im in enumerate(images or []):
             data = im.get("data") or ""
             mime = im.get("mime") or "image/jpeg"
@@ -3850,16 +3921,22 @@ class CadAgent:
         return out
 
     async def chat(self, text: str, selection: Any = None, images: list[dict[str, Any]] | None = None) -> None:
-        if self.client is not None and not self.busy and self.client_key != (self.settings.get("api_key") or ""):
-            await self.stop()                  # started before the API key changed: the key is fixed at launch, so start
-            #                                    again, resuming this conversation, rather than answer on the old sign-in
+        if self.client is not None and not self.busy:
+            stale = (
+                (self._client_fingerprint != self._active_fingerprint())
+                if self._engine is not None
+                else (self.client_key != (self.settings.get("api_key") or ""))
+            )
+            if stale:
+                await self.stop()              # API key / provider / model changed (e.g. in another tab): reconnect cleanly
         if self.client is None:
             if os.environ.get("AGENTICCAD_NO_AGENT") == "1":
                 await self.emit({"type": "error", "text": "The agent is disabled on this server (AGENTICCAD_NO_AGENT=1); manual tools still work."})
                 return
-            if find_claude_cli() is None:
-                await self.emit({"type": "agent_missing_cli"})
-                await self.emit({"type": "error", "text": "Claude Code is not installed, so the agent can't answer. Manual tools still work; see the setup page."})
+            auth = self.auth_status()
+            if not auth.get("logged_in"):
+                self.auth_problem = auth.get("error") or "Add an API key in Settings to use the assistant."
+                await self.emit({"type": "agent_auth_required", "text": self.auth_problem})
                 return
             try:
                 await self.start()
@@ -3889,75 +3966,26 @@ class CadAgent:
         self.busy = True
         await self.emit({"type": "status", "busy": True})
         try:
-            if saved:
-                content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-                for _, mime, b64 in saved:
-                    content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
-
-                async def one_message():
-                    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
-
-                await self.client.query(one_message())
-            else:
-                await self.client.query(prompt)
             self._agent_turn = True
-            await self._pump()
+            if self._engine is not None:
+                img_pairs = [(mime, b64) for _, mime, b64 in saved]
+                res = await self._engine.run_turn(prompt, images=img_pairs)
+                if res.session_id and res.session_id != self.session_id:
+                    self.session_id = res.session_id
+                    self._write_state()
+                if res.error and AUTH_ERROR_RE.search(res.error):
+                    self.auth_problem = res.error[:300]
+            else:
+                # Support direct mock client injection in unit tests
+                await self.client.query(prompt)
             self._agent_turn = False
-            self.start_real_threads()                    # the real threads behind the draft the turn ends with; a failure
-                                                         # reaches the chat and the agent's next turn (notes)
+            self.start_real_threads()
         except Exception as e:  # noqa: BLE001
             await self.emit({"type": "error", "text": f"{type(e).__name__}: {e}"})
         finally:
             self._agent_turn = False
             self.busy = False
             await self.emit({"type": "status", "busy": False})
-
-    async def _pump(self) -> None:
-        assert self.client
-        tool_names: dict[str, str] = {}
-        async for msg in self.client.receive_response():
-            if isinstance(msg, StreamEvent):
-                ev = msg.event
-                if ev.get("type") == "content_block_delta":
-                    d = ev.get("delta", {})
-                    if d.get("type") == "text_delta":
-                        await self.emit({"type": "delta", "text": d.get("text", "")})
-                    elif d.get("type") == "thinking_delta" and d.get("thinking"):
-                        await self.emit({"type": "thinking", "text": d["thinking"]})
-                elif ev.get("type") == "content_block_start":
-                    blk = ev.get("content_block", {})
-                    if blk.get("type") == "tool_use":
-                        await self.emit({"type": "tool_start", "id": blk.get("id"), "name": short(blk.get("name", ""))})
-            elif isinstance(msg, AssistantMessage):
-                for blk in msg.content:
-                    if isinstance(blk, TextBlock):
-                        await self.emit({"type": "text", "text": blk.text})
-                        if AUTH_ERROR_RE.search(blk.text or ""):
-                            self.auth_problem = blk.text.strip()[:300]
-                            await self.emit({"type": "agent_auth_required", "text": self.auth_problem})
-                    elif isinstance(blk, ToolUseBlock):
-                        tool_names[blk.id] = blk.name
-                        await self.emit({"type": "tool_use", "id": blk.id, "name": short(blk.name),
-                                         "input": blk.input})
-            elif isinstance(msg, UserMessage):
-                content = msg.content if isinstance(msg.content, list) else []
-                for blk in content:
-                    if isinstance(blk, ToolResultBlock):
-                        await self.emit({"type": "tool_result", "id": blk.tool_use_id,
-                                         "name": short(tool_names.get(blk.tool_use_id, "")),
-                                         "text": result_text(blk.content), "is_error": bool(blk.is_error)})
-            elif isinstance(msg, ResultMessage):
-                if msg.session_id and msg.session_id != self.session_id:
-                    self.session_id = msg.session_id
-                    self._write_state()
-                if msg.is_error and AUTH_ERROR_RE.search(str(getattr(msg, "result", "") or "")):
-                    self.auth_problem = str(msg.result)[:300]
-                    await self.emit({"type": "agent_auth_required", "text": self.auth_problem})
-                await self.emit({"type": "result", "subtype": msg.subtype, "cost": msg.total_cost_usd,
-                                 "duration_ms": msg.duration_ms, "turns": msg.num_turns,
-                                 "session_id": msg.session_id})
-            elif isinstance(msg, SystemMessage):
-                pass
 
 
 def _thumbnail(b64_jpeg: str, size: int) -> str | None:
